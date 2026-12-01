@@ -20,6 +20,9 @@
 -dontwarn org.apache.log4j.**
 -dontwarn org.apache.logging.log4j.**
 -dontwarn org.slf4j.**
+# netty-common meldet per META-INF/services eine Integration für BlockHound an (Erkennung
+# blockierender Aufrufe, JVM-Debugwerkzeug); BlockHound selbst gibt es auf Android nicht.
+-dontwarn reactor.blockhound.integration.BlockHoundIntegration
 
 # Debug- und Verbose-Logs im Release entfernen; Info, Warnungen und Fehler bleiben
 # (Ring-Log-Diagnose per logcat).
