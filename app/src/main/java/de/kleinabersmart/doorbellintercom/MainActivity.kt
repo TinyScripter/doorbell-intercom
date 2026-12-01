@@ -98,9 +98,12 @@ class MainActivity : AppCompatActivity() {
         showSystemCheckHint()
     }
 
-    /** Fehlt eine Voraussetzung fürs Klingeln, ein Hinweis mit Weg in die Einstellungen (siehe SystemCheck). */
+    /**
+     * Fehlt eine Voraussetzung fürs Klingeln, ein Hinweis mit Weg in die Einstellungen (siehe
+     * SystemCheck), sofern er in den Klingel-Einstellungen nicht abgeschaltet ist.
+     */
     private fun showSystemCheckHint() {
-        val hasIssues = SystemCheck.issues(this).isNotEmpty()
+        val hasIssues = AppConfig(this).showSystemCheckHint && SystemCheck.issues(this).isNotEmpty()
         uiState.update {
             if (hasIssues) {
                 it.copy(showSystemCheckHint = true, systemCheckHintRequest = it.systemCheckHintRequest + 1)

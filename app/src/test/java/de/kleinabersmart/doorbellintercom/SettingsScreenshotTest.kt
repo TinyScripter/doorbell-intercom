@@ -148,6 +148,7 @@ class SettingsScreenshotTest {
             ringDurationSeconds = 45
             ringInSilentMode = true
             telecomCalls = false
+            showSystemCheckHint = true
 
             registrationUrl = "https://ha.example.com/api/webhook/doorbell_register"
             deviceName = "Pixel 9 (a1b2)"
@@ -329,6 +330,7 @@ class SettingsScreenshotTest {
             composeTestRule.onNodeWithTag(SettingsTestTags.SWITCH_TELECOM_CALLS).assertIsOff()
             composeTestRule.onNodeWithTag(SettingsTestTags.TELECOM_CALLS_SUMMARY).assertIsDisplayed()
                 .assertTextEquals(activity.getString(R.string.switch_telecom_calls_summary))
+            composeTestRule.onNodeWithTag(SettingsTestTags.SWITCH_SYSTEM_CHECK_HINT).assertIsOn()
         }
     }
 

@@ -71,6 +71,7 @@
     <string name="switch_ring_in_silent_mode">Auch klingeln, wenn das Telefon lautlos oder auf Vibration steht (nutzt die Wecker-Lautstärke)</string>
     <string name="switch_telecom_calls">Klingeln als Anruf ins System einbinden (experimentell)</string>
     <string name="switch_telecom_calls_summary">Meldet jedes Klingeln als Anruf bei Android an: Ein Telefonat während des Gegensprechens hält die Sprechanlage an, Annehmen und Auflegen gehen auch über Uhr, Headset oder Auto. Der Ton der Klingel läuft dann als Anruf (Anruflautstärke). Ausschalten, falls der Ton zu leise ist oder aus der Hörmuschel kommt.</string>
+    <string name="switch_system_check_hint">Auf dem Startbildschirm melden, wenn die Einrichtung unvollständig ist (die fehlenden Punkte stehen weiterhin oben in den Einstellungen)</string>
     <string name="status_call_held">Gehalten – ein Telefonat läuft. Zum Fortsetzen auf das Mikrofon tippen.</string>
     <string name="check_notify_answered_elsewhere">Benachrichtigen, wenn ein anderes Telefon abnimmt</string>
     <string name="answered_elsewhere_title">Türklingel beantwortet von: %1$s</string>

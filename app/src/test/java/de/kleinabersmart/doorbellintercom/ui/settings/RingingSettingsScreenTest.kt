@@ -93,7 +93,14 @@ class RingingSettingsScreenTest {
         node(Tags.SWITCH_TELECOM_CALLS).assert(hasRole(Role.Switch)).assertIsOff().performClick()
         node(Tags.SWITCH_TELECOM_CALLS).assertIsOn()
         assertEquals(INITIAL.copy(ringInSilentMode = false, telecomCalls = true), events.last())
-        assertEquals(2, events.size)
+
+        node(Tags.SWITCH_SYSTEM_CHECK_HINT).assert(hasRole(Role.Switch)).assertIsOn().performClick()
+        node(Tags.SWITCH_SYSTEM_CHECK_HINT).assertIsOff()
+        assertEquals(
+            INITIAL.copy(ringInSilentMode = false, telecomCalls = true, showSystemCheckHint = false),
+            events.last(),
+        )
+        assertEquals(3, events.size)
     }
 
     @Test

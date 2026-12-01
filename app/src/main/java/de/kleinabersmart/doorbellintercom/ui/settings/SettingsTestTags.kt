@@ -52,6 +52,7 @@ object SettingsTestTags {
     const val SWITCH_RING_IN_SILENT_MODE = "switch_ring_in_silent_mode"
     const val SWITCH_TELECOM_CALLS = "switch_telecom_calls"
     const val TELECOM_CALLS_SUMMARY = "telecom_calls_summary"
+    const val SWITCH_SYSTEM_CHECK_HINT = "switch_system_check_hint"
 
     // Push (settings_push.xml)
     const val FIELD_REGISTRATION_URL = "field_registration_url"

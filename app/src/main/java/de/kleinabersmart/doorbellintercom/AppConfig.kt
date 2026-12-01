@@ -247,6 +247,14 @@ class AppConfig(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_TELECOM_CALLS, value).apply()
 
     /**
+     * Hinweis "Einrichtung unvollständig" auf dem Startbildschirm, wenn SystemCheck etwas findet.
+     * Aus: nur noch die Befunde oben in den Einstellungen, z. B. wenn eine Voraussetzung bewusst fehlt.
+     */
+    var showSystemCheckHint: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_SYSTEM_CHECK_HINT, true)
+        set(value) = prefs.edit().putBoolean(KEY_SHOW_SYSTEM_CHECK_HINT, value).apply()
+
+    /**
      * Merkt sich die letzten Klingel-Ereignisse (Zeitpunkt, Weg, Ergebnis) dauerhaft,
      * damit sie sich auch nach einer Verzögerung noch nachvollziehen lassen – der
      * normale Logcat-Puffer rotiert bei viel Systemaktivität oft schon nach wenigen
@@ -402,6 +410,7 @@ class AppConfig(context: Context) {
         private const val KEY_WIREGUARD_TUNNEL = "wireguard_tunnel"
         private const val KEY_SILENT_WHEN_UNREACHABLE = "silent_when_unreachable"
         private const val KEY_TELECOM_CALLS = "telecom_calls"
+        private const val KEY_SHOW_SYSTEM_CHECK_HINT = "show_system_check_hint"
         private const val KEY_DEVICE_NAME = "device_name"
         private const val KEY_RING_LOG = "ring_log"
         private const val RING_LOG_MAX_ENTRIES = 20

@@ -87,6 +87,7 @@ class SettingsSectionPersistenceTest {
             ringDurationSeconds = 45
             ringInSilentMode = true
             telecomCalls = false
+            showSystemCheckHint = true
 
             registrationUrl = ""
             deviceName = "Pixel 9 (a1b2)"
@@ -274,12 +275,14 @@ class SettingsSectionPersistenceTest {
         node(Tags.SLIDER_RING_DURATION).setSliderValue(62f)
         node(Tags.SWITCH_RING_IN_SILENT_MODE).performClick()
         node(Tags.SWITCH_TELECOM_CALLS).performScrollTo().performClick()
+        node(Tags.SWITCH_SYSTEM_CHECK_HINT).performScrollTo().performClick()
         harness.settle()
         activity.finish()
 
         assertEquals(60, config.ringDurationSeconds)
         assertFalse(config.ringInSilentMode)
         assertTrue(config.telecomCalls)
+        assertFalse(config.showSystemCheckHint)
         assertEquals(Activity.RESULT_OK, resultCode(activity))
         assertServiceStartedOnce()
     }

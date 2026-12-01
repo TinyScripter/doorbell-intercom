@@ -74,6 +74,7 @@
     <string name="switch_ring_in_silent_mode">Ring even when the phone is on silent or vibrate (uses the alarm volume)</string>
     <string name="switch_telecom_calls">Treat rings as phone calls (experimental)</string>
     <string name="switch_telecom_calls_summary">Registers each ring as a call with Android: a phone call during the intercom puts it on hold, and you can answer or hang up from a watch, headset or car. The doorbell audio then plays as a call (call volume). Turn off if audio is too quiet or comes from the earpiece.</string>
+    <string name="switch_system_check_hint">Show a hint on the start screen when setup is incomplete (missing items are still listed at the top of the settings)</string>
     <string name="status_call_held">On hold – a phone call is active. Tap the microphone to resume the intercom.</string>
     <string name="check_notify_answered_elsewhere">Notify when another phone answers</string>
     <string name="answered_elsewhere_title">Doorbell answered by: %1$s</string>

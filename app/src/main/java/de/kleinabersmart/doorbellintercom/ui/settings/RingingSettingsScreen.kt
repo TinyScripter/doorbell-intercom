@@ -27,6 +27,7 @@ data class RingingSettingsUiState(
     val ringtoneTitle: String = "",
     val ringInSilentMode: Boolean = false,
     val telecomCalls: Boolean = false,
+    val showSystemCheckHint: Boolean = true,
 ) {
     companion object {
         // Bereich und Schritt des früheren Sliders (settings_ringing.xml).
@@ -37,7 +38,8 @@ data class RingingSettingsUiState(
 
 /**
  * Einstellungen: Klingel (vorher settings_ringing.xml): Klingeldauer, Klingelton, Klingeln im
- * Lautlos-Modus und die experimentelle Einbindung als Anruf (TelecomBridge). Zustandslos; die
+ * Lautlos-Modus, die experimentelle Einbindung als Anruf (TelecomBridge) und der Hinweis auf eine
+ * unvollständige Einrichtung auf dem Startbildschirm (SystemCheck). Zustandslos; die
  * Klingelton-Auswahl des Systems öffnet die Activity ([onChooseRingtone]).
  */
 @Composable
@@ -96,6 +98,14 @@ fun RingingSettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag(SettingsTestTags.TELECOM_CALLS_SUMMARY),
+            )
+            SettingsSwitchRow(
+                text = stringResource(R.string.switch_system_check_hint),
+                checked = state.showSystemCheckHint,
+                onCheckedChange = { onStateChange(state.copy(showSystemCheckHint = it)) },
+                modifier = Modifier
+                    .padding(top = 8.dp)
+                    .testTag(SettingsTestTags.SWITCH_SYSTEM_CHECK_HINT),
             )
         }
     }
