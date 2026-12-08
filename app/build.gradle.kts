@@ -5,7 +5,7 @@ plugins {
 
 // Versionsschema: versionCode = major * 1000 + minor * 100 + patch * 10, die letzte Stelle
 // bleibt frei für Nachbauten derselben Version. Minor und Patch daher jeweils höchstens 9.
-val appVersion = "1.0.2"
+val appVersion = "1.0.3"
 
 fun versionCodeOf(version: String): Int {
     val (major, minor, patch) = version.split(".").map(String::toInt)
@@ -45,11 +45,15 @@ android {
 
     // Werte kommen aus ~/.gradle/gradle.properties (nicht im Repo). Fehlen sie, entsteht ein
     // unsigniertes Release-APK (z. B. für F-Droid, das selbst signiert) statt eines Fehlers
-    // erst beim Packen.
-    val releaseSigning = providers.gradleProperty("releaseStoreFile").orNull?.let { storeFilePath ->
+    // erst beim Packen. intercomStoreFile/-Password: eigener Keystore dieser App (damit
+    // Updates passen, muss es immer derselbe Schlüssel sein); ohne sie gilt der gemeinsame
+    // releaseStoreFile/-Password.
+    val storeFileProperty = providers.gradleProperty("intercomStoreFile").orElse(providers.gradleProperty("releaseStoreFile"))
+    val storePasswordProperty = providers.gradleProperty("intercomStorePassword").orElse(providers.gradleProperty("releaseStorePassword"))
+    val releaseSigning = storeFileProperty.orNull?.let { storeFilePath ->
         signingConfigs.create("release") {
             storeFile = file(storeFilePath)
-            storePassword = providers.gradleProperty("releaseStorePassword").get()
+            storePassword = storePasswordProperty.get()
             keyAlias = providers.gradleProperty("intercomKeyAlias").get()
             keyPassword = providers.gradleProperty("intercomKeyPassword").get()
         }
