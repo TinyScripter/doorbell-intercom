@@ -59,6 +59,18 @@ class CallControllerTest {
     }
 
     @Test
+    fun ring_announcesPictureInLog_unlessSwitchedOff() {
+        calls.onRing("A", source = "MQTT")
+        // Without a camera no picture arrives; the entry still names the file for a later save.
+        assertEquals(RingSnapshotStore.fileNameFor(ringing.rangAt), config.ringLogEntries.first().image)
+        calls.decline(CallController.SOURCE_SCREEN)
+
+        config.saveRingSnapshots = false
+        calls.onRing("B", source = "MQTT")
+        assertNull(config.ringLogEntries.first().image)
+    }
+
+    @Test
     fun sameIdOverSecondPath_isIgnored_evenInOtherTimeZoneNotation() {
         calls.onRing("2026-11-04T17:24:06.519261+00:00", source = "Push")
         val first = ringing.seq

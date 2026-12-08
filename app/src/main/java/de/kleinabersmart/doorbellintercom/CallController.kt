@@ -174,14 +174,17 @@ class CallController(private val context: Context, private val scope: CoroutineS
     @Synchronized
     private fun startRinging(id: String?, source: String, timestamp: String) {
         val config = AppConfig(context)
-        config.appendRingLogEntry("$timestamp  $source  Anruf angezeigt")
+        val rangAt = System.currentTimeMillis()
+        // Der Dateiname steht vorab fest; das Bild selbst kommt erst mit loadPreview.
+        val image = if (config.saveRingSnapshots) RingSnapshotStore.fileNameFor(rangAt) else null
+        config.appendRingLogEntry("$timestamp  $source  Anruf angezeigt", image)
 
         val now = SystemClock.elapsedRealtime()
         val ringing = CallState.Ringing(
             seq = ++seq,
             id = id,
             source = source,
-            rangAt = System.currentTimeMillis(),
+            rangAt = rangAt,
             endsAt = now + config.ringDurationSeconds * 1000L
         )
         preview = null
@@ -200,12 +203,17 @@ class CallController(private val context: Context, private val scope: CoroutineS
             delay((ringing.endsAt - now).milliseconds)
             onTimeout(ringing.seq)
         }
-        scope.launch { loadPreview(ringing) }
+        scope.launch { loadPreview(ringing, image) }
     }
 
-    /** Holt das Standbild der Kamera und ergänzt es in der noch klingelnden Benachrichtigung. */
-    private fun loadPreview(ringing: CallState.Ringing) {
+    /**
+     * Holt das Standbild der Kamera, speichert es unter [image] fürs Klingel-Protokoll und ergänzt
+     * es in der noch klingelnden Benachrichtigung.
+     */
+    private fun loadPreview(ringing: CallState.Ringing, image: String?) {
         val picture = CameraSnapshot.fetch(AppConfig(context)) ?: return
+        // Auch wenn inzwischen angenommen oder abgelehnt wurde: das Bild gehört ins Protokoll.
+        if (image != null) RingSnapshotStore.save(context, image, picture)
         showPreview(ringing, picture)
     }
 

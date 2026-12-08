@@ -28,6 +28,7 @@ data class RingingSettingsUiState(
     val ringInSilentMode: Boolean = false,
     val telecomCalls: Boolean = false,
     val showSystemCheckHint: Boolean = true,
+    val saveRingSnapshots: Boolean = true,
 ) {
     companion object {
         // Bereich und Schritt des früheren Sliders (settings_ringing.xml).
@@ -38,8 +39,9 @@ data class RingingSettingsUiState(
 
 /**
  * Einstellungen: Klingel (vorher settings_ringing.xml): Klingeldauer, Klingelton, Klingeln im
- * Lautlos-Modus, die experimentelle Einbindung als Anruf (TelecomBridge) und der Hinweis auf eine
- * unvollständige Einrichtung auf dem Startbildschirm (SystemCheck). Zustandslos; die
+ * Lautlos-Modus, die experimentelle Einbindung als Anruf (TelecomBridge), der Hinweis auf eine
+ * unvollständige Einrichtung auf dem Startbildschirm (SystemCheck) und das Speichern des
+ * Kamerabilds im Klingel-Protokoll (mit Hinweis zum Datenschutz). Zustandslos; die
  * Klingelton-Auswahl des Systems öffnet die Activity ([onChooseRingtone]).
  */
 @Composable
@@ -106,6 +108,20 @@ fun RingingSettingsScreen(
                 modifier = Modifier
                     .padding(top = 8.dp)
                     .testTag(SettingsTestTags.SWITCH_SYSTEM_CHECK_HINT),
+            )
+            SettingsSwitchRow(
+                text = stringResource(R.string.switch_save_ring_snapshots),
+                checked = state.saveRingSnapshots,
+                onCheckedChange = { onStateChange(state.copy(saveRingSnapshots = it)) },
+                modifier = Modifier
+                    .padding(top = 8.dp)
+                    .testTag(SettingsTestTags.SWITCH_SAVE_RING_SNAPSHOTS),
+            )
+            SettingsSummary(
+                text = stringResource(R.string.switch_save_ring_snapshots_summary),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag(SettingsTestTags.SAVE_RING_SNAPSHOTS_SUMMARY),
             )
         }
     }

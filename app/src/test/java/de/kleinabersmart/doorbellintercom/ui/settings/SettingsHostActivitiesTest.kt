@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.NotificationManager
 import android.content.ClipboardManager
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Looper
 import android.provider.Settings
@@ -20,6 +21,7 @@ import de.kleinabersmart.doorbellintercom.ConnectionsSettingsActivity
 import de.kleinabersmart.doorbellintercom.PushSettingsActivity
 import de.kleinabersmart.doorbellintercom.R
 import de.kleinabersmart.doorbellintercom.RingLogActivity
+import de.kleinabersmart.doorbellintercom.RingSnapshotStore
 import de.kleinabersmart.doorbellintercom.RingingSettingsActivity
 import de.kleinabersmart.doorbellintercom.SettingsActivity
 import de.kleinabersmart.doorbellintercom.SettingsScreenshotTest
@@ -29,6 +31,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -45,7 +48,8 @@ import java.io.ByteArrayInputStream
  *    for RESULT_OK; system-check hints open their system setting and are re-read in onResume;
  *    export/import launch the document pickers, an imported file is applied and reported in the
  *    status line; the QR dialog closes.
- *  - RingLogActivity: copy puts the joined log on the clipboard; entries are re-read in onResume.
+ *  - RingLogActivity: copy puts the joined log on the clipboard (entries with a saved camera
+ *    picture marked); entries are re-read in onResume; clear removes entries and pictures.
  *
  * SystemCheck reads the notification/power shadows of SettingsScreenshotTest (set per test).
  */
@@ -234,6 +238,16 @@ class SettingsHostActivitiesTest {
 
     // ---- RingLogActivity -----------------------------------------------------------------------
 
+    private fun assertRingLogShows(entries: List<String>) {
+        entries.forEachIndexed { index, text -> node(Tags.ringLogEntry(index)).assertTextEquals(text) }
+        node(Tags.ringLogEntry(entries.size)).assertDoesNotExist()
+    }
+
+    /** Saves a small picture under [name], as CallController does at a ring. */
+    private fun savePicture(name: String) {
+        assertTrue(RingSnapshotStore.save(testApp, name, Bitmap.createBitmap(4, 3, Bitmap.Config.ARGB_8888)))
+    }
+
     @Test
     fun ringLog_copyPutsJoinedLogOnClipboard() {
         ENTRIES.reversed().forEach(config::appendRingLogEntry)
@@ -252,6 +266,22 @@ class SettingsHostActivitiesTest {
     }
 
     @Test
+    fun ringLog_copyMarksEntriesWithSavedPicture() {
+        // Older entry: picture saved; newer entry: picture announced but never loaded (camera offline).
+        savePicture("ring_1.jpg")
+        config.appendRingLogEntry(ENTRIES[1], image = "ring_1.jpg")
+        config.appendRingLogEntry(ENTRIES[0], image = "ring_2.jpg")
+        harness.launch(RingLogActivity::class.java)
+
+        node(Tags.ringLogImage(0)).assertDoesNotExist()
+        node(Tags.ringLogImage(1)).assertExists()
+        node(Tags.BTN_COPY_RING_LOG).performClick()
+
+        val clip = testApp.getSystemService(ClipboardManager::class.java).primaryClip!!
+        assertEquals("${ENTRIES[0]}\n${ENTRIES[1]}  (Bild)", clip.getItemAt(0).text.toString())
+    }
+
+    @Test
     fun ringLog_entriesReReadOnResume() {
         val controller = harness.launch(RingLogActivity::class.java)
         node(Tags.RING_LOG_TEXT).assertTextEquals(str(R.string.ring_log_empty))
@@ -262,8 +292,25 @@ class SettingsHostActivitiesTest {
         controller.resume()
         harness.settle()
 
-        node(Tags.RING_LOG_TEXT).assertTextEquals(ENTRIES.first())
+        assertRingLogShows(listOf(ENTRIES.first()))
         node(Tags.BTN_COPY_RING_LOG).assertIsEnabled()
+    }
+
+    @Test
+    fun ringLog_clearRemovesEntriesAndPictures() {
+        savePicture("ring_1.jpg")
+        config.appendRingLogEntry(ENTRIES[1], image = "ring_1.jpg")
+        config.appendRingLogEntry(ENTRIES[0])
+        harness.launch(RingLogActivity::class.java)
+        assertRingLogShows(ENTRIES)
+
+        node(Tags.BTN_CLEAR_RING_LOG).performScrollTo().performClick()
+        node(Tags.BTN_CLEAR_RING_LOG_CONFIRM).performClick()
+        harness.settle()
+
+        node(Tags.RING_LOG_TEXT).assertTextEquals(str(R.string.ring_log_empty))
+        assertTrue(config.ringLogEntries.isEmpty())
+        assertNull(RingSnapshotStore.existingFile(testApp, "ring_1.jpg"))
     }
 
     private companion object {

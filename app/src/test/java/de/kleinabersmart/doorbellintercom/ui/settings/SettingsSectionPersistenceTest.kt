@@ -276,6 +276,7 @@ class SettingsSectionPersistenceTest {
         node(Tags.SWITCH_RING_IN_SILENT_MODE).performClick()
         node(Tags.SWITCH_TELECOM_CALLS).performScrollTo().performClick()
         node(Tags.SWITCH_SYSTEM_CHECK_HINT).performScrollTo().performClick()
+        node(Tags.SWITCH_SAVE_RING_SNAPSHOTS).performScrollTo().performClick()
         harness.settle()
         activity.finish()
 
@@ -283,6 +284,7 @@ class SettingsSectionPersistenceTest {
         assertFalse(config.ringInSilentMode)
         assertTrue(config.telecomCalls)
         assertFalse(config.showSystemCheckHint)
+        assertFalse(config.saveRingSnapshots)
         assertEquals(Activity.RESULT_OK, resultCode(activity))
         assertServiceStartedOnce()
     }

@@ -28,6 +28,9 @@ import java.util.zip.GZIPOutputStream
  */
 class AppConfig(context: Context) {
 
+    /** Für die Bilder des Klingel-Protokolls (RingSnapshotStore). */
+    private val appContext: Context = context.applicationContext ?: context
+
     private val prefs: SharedPreferences =
         context.getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE)
 
@@ -255,25 +258,55 @@ class AppConfig(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_SHOW_SYSTEM_CHECK_HINT, value).apply()
 
     /**
+     * Beim Klingeln das Standbild der Kamera im Klingel-Protokoll speichern (RingSnapshotStore).
+     * Die Bilder bleiben auf dem Gerät und rotieren mit den Einträgen.
+     */
+    var saveRingSnapshots: Boolean
+        get() = prefs.getBoolean(KEY_SAVE_RING_SNAPSHOTS, true)
+        set(value) = prefs.edit().putBoolean(KEY_SAVE_RING_SNAPSHOTS, value).apply()
+
+    /**
      * Merkt sich die letzten Klingel-Ereignisse (Zeitpunkt, Weg, Ergebnis) dauerhaft,
      * damit sie sich auch nach einer Verzögerung noch nachvollziehen lassen – der
      * normale Logcat-Puffer rotiert bei viel Systemaktivität oft schon nach wenigen
      * Minuten und ist dann nicht mehr auswertbar (siehe RING_LOG_MAX_ENTRIES).
+     *
+     * [image]: Dateiname des Standbilds zu diesem Ereignis (RingSnapshotStore). Fällt ein Eintrag
+     * mit Bild aus dem Protokoll, wird auch das Bild gelöscht.
      */
-    fun appendRingLogEntry(entry: String) {
+    fun appendRingLogEntry(entry: String, image: String? = null) {
         // Wird aus mehreren Threads aufgerufen (Push, MQTT, Hintergrund-Threads des Notifiers).
         synchronized(RING_LOG_LOCK) {
-            val updated = (listOf(entry) + ringLog).take(RING_LOG_MAX_ENTRIES)
-            devicePrefs.edit().putString(KEY_RING_LOG, updated.joinToString("\n")).apply()
+            val all = listOf(RingLogEntry(entry, image)) + ringLogEntries
+            devicePrefs.edit().putString(KEY_RING_LOG, RingLogEntry.encode(all.take(RING_LOG_MAX_ENTRIES))).apply()
+            all.drop(RING_LOG_MAX_ENTRIES).forEach { dropped ->
+                dropped.image?.let { RingSnapshotStore.delete(appContext, it) }
+            }
         }
     }
 
-    /** Neuestes Ereignis zuerst. */
+    /** Neuestes Ereignis zuerst, mit Verweis auf das Standbild (falls vorhanden). */
+    val ringLogEntries: List<RingLogEntry>
+        get() = RingLogEntry.decode(devicePrefs.getString(KEY_RING_LOG, ""))
+
+    /** Nur die Texte, neuestes Ereignis zuerst. */
     val ringLog: List<String>
-        get() = devicePrefs.getString(KEY_RING_LOG, "")
-            ?.split("\n")
-            ?.filter { it.isNotBlank() }
-            ?: emptyList()
+        get() = ringLogEntries.map { it.text }
+
+    /** Leert das Klingel-Protokoll samt aller Standbilder. */
+    fun clearRingLog() {
+        synchronized(RING_LOG_LOCK) {
+            devicePrefs.edit().remove(KEY_RING_LOG).apply()
+            RingSnapshotStore.deleteAll(appContext)
+        }
+    }
+
+    /** Löscht Standbilder, auf die kein Eintrag mehr verweist (siehe RingSnapshotStore.deleteUnreferenced). */
+    fun deleteUnreferencedRingSnapshots() {
+        synchronized(RING_LOG_LOCK) {
+            RingSnapshotStore.deleteUnreferenced(appContext, ringLogEntries.mapNotNull { it.image }.toSet())
+        }
+    }
 
     /**
      * Stand der Einstellungen und Gerätedaten, um Änderungen auf einer Einstellungsseite zu
@@ -411,7 +444,9 @@ class AppConfig(context: Context) {
         private const val KEY_SILENT_WHEN_UNREACHABLE = "silent_when_unreachable"
         private const val KEY_TELECOM_CALLS = "telecom_calls"
         private const val KEY_SHOW_SYSTEM_CHECK_HINT = "show_system_check_hint"
+        private const val KEY_SAVE_RING_SNAPSHOTS = "save_ring_snapshots"
         private const val KEY_DEVICE_NAME = "device_name"
+        // Bis 1.0.2 eine Textzeile pro Eintrag, seitdem JSON (RingLogEntry); decode liest beides.
         private const val KEY_RING_LOG = "ring_log"
         private const val RING_LOG_MAX_ENTRIES = 20
         private val RING_LOG_LOCK = Any()

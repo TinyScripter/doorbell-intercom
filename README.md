@@ -45,6 +45,11 @@ home network, with no vendor cloud in between.
   notification with the time (and the camera snapshot, if loaded) remains.
 - **No ringing during a call**: if the doorbell rings again while you are
   talking, the call screen only shows a hint.
+- **Ring log with camera picture**: *Settings → Ring log* lists the last 20
+  ring events and keeps the camera's still picture of each ring (tap it to
+  view it full screen and zoom). The pictures are stored on this phone only,
+  are neither backed up nor exported, and are deleted together with the oldest
+  log entries or with **Clear**. Can be turned off in *Settings → Doorbell*.
 - **Automatic VPN** (optional): away from home, the app can bring up your
   WireGuard tunnel when the doorbell rings and take it down again afterwards.
 - **Settings export and import** as a JSON file (the file contains passwords
@@ -281,12 +286,16 @@ The start screen shows the live picture of the camera and a **Talk** button
   picture looks stretched. The microphone gain raises the volume of your voice
   at the doorbell.
 - **Doorbell** ("Klingel"): how long the phone rings (10–90 s), the ringtone
-  and whether to ring in silent mode.
+  and whether to ring in silent mode, and whether to save the camera picture
+  of each ring in the ring log (on by default).
 - **Push settings** ("Push-Einstellungen"): registration URL and device name
   (section 4.2), the MQTT fallback (broker address, port, optional
   credentials, topic) and whether to be notified when another phone answers.
 - **More connections** ("Weitere Verbindungen"): the door opener webhook URL
   from section 4.3 and the VPN (WireGuard) switch and tunnel name (below).
+- **Ring log** ("Klingel-Protokoll"): the last 20 ring events with the camera
+  picture of each ring, **Copy** (as text) and **Clear** (entries and
+  pictures).
 - **About / Licenses** ("Über / Lizenzen"): the app's license (GPLv3) and
   third-party notices.
 
@@ -355,7 +364,9 @@ Notes:
 - **"It did not ring"**: *Settings → Ring log* lists the last 20 ring events
   with time, path (push or MQTT) and outcome (shown, duplicate ignored, missed,
   accepted, …). If a ring is missing there, it never reached the phone. The
-  entries are written in German.
+  entries are written in German. If an "Anruf angezeigt" entry has no
+  picture, the camera could not be reached over HTTP when it rang (or saving
+  pictures is turned off).
 
 ## 7. Building from source
 
@@ -440,6 +451,7 @@ app/src/main/java/de/kleinabersmart/doorbellintercom/
   TelecomBridge.kt               Optional: ring as a call in the Android telecom system
   SlideToConfirmView.kt          "Slide to open the door" confirmation
   RingLogActivity.kt             Settings page with the ring log
+  RingSnapshotStore.kt           Camera pictures of the ring log (no-backup storage) and the log entry format
   LiveViewController.kt          Shared live picture: VPN first, then RTSP
   DirectRtspClient.kt            Video directly over RTSP (ExoPlayer/media3)
   MqttClientWrapper.kt           MQTT client wrapper

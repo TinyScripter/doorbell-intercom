@@ -12,7 +12,7 @@ import de.kleinabersmart.doorbellintercom.ui.settings.RingingSettingsUiState
 
 /**
  * Einstellungen: Klingel (Klingeldauer, Klingelton, Verhalten im Lautlos-Modus, als Anruf einbinden,
- * Hinweis auf unvollständige Einrichtung).
+ * Hinweis auf unvollständige Einrichtung, Kamerabild im Klingel-Protokoll).
  *
  * Die Oberfläche ist Compose (RingingSettingsScreen); der Zustand liegt als Snapshot-State in der
  * Activity, damit [saveFieldsIntoConfig] ihn synchron lesen kann.
@@ -47,6 +47,7 @@ class RingingSettingsActivity : SettingsSectionActivity() {
             ringInSilentMode = config.ringInSilentMode,
             telecomCalls = config.telecomCalls,
             showSystemCheckHint = config.showSystemCheckHint,
+            saveRingSnapshots = config.saveRingSnapshots,
         )
         return {
             RingingSettingsScreen(
@@ -65,6 +66,7 @@ class RingingSettingsActivity : SettingsSectionActivity() {
         config.ringInSilentMode = state.ringInSilentMode
         config.telecomCalls = state.telecomCalls
         config.showSystemCheckHint = state.showSystemCheckHint
+        config.saveRingSnapshots = state.saveRingSnapshots
     }
 
     private fun chooseRingtone() {

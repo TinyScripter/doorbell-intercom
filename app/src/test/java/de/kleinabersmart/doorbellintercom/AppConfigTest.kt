@@ -1,6 +1,7 @@
 package de.kleinabersmart.doorbellintercom
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.core.content.edit
 import androidx.test.core.app.ApplicationProvider
@@ -8,6 +9,8 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -176,6 +179,75 @@ class AppConfigTest {
         repeat(25) { config.appendRingLogEntry("Eintrag $it") }
         assertEquals(20, config.ringLog.size)
         assertEquals("Eintrag 24", config.ringLog.first())
+    }
+
+    @Test
+    fun ringLog_readsFormatBefore103_asEntriesWithoutPicture() {
+        devicePrefs().edit { putString("ring_log", "12:01  Push  angenommen\n12:00  Push  Anruf angezeigt") }
+
+        assertEquals(
+            listOf(RingLogEntry("12:01  Push  angenommen"), RingLogEntry("12:00  Push  Anruf angezeigt")),
+            config.ringLogEntries,
+        )
+        // The next entry converts the stored log to the new format and keeps the old entries.
+        config.appendRingLogEntry("12:05  MQTT  Anruf angezeigt", image = "ring_5.jpg")
+        assertEquals(RingLogEntry("12:05  MQTT  Anruf angezeigt", "ring_5.jpg"), config.ringLogEntries.first())
+        assertEquals(listOf("12:05  MQTT  Anruf angezeigt", "12:01  Push  angenommen", "12:00  Push  Anruf angezeigt"), config.ringLog)
+    }
+
+    @Test
+    fun ringLog_deletesPictureWhenItsEntryRotatesOut() {
+        savePicture("ring_0.jpg")
+        config.appendRingLogEntry("Eintrag 0", image = "ring_0.jpg")
+        repeat(19) { config.appendRingLogEntry("Eintrag ${it + 1}") }
+        assertNotNull(RingSnapshotStore.existingFile(context, "ring_0.jpg"))
+
+        config.appendRingLogEntry("Eintrag 20")
+
+        assertEquals("Eintrag 1", config.ringLog.last())
+        assertNull(RingSnapshotStore.existingFile(context, "ring_0.jpg"))
+    }
+
+    @Test
+    fun clearRingLog_removesEntriesAndPictures() {
+        savePicture("ring_1.jpg")
+        config.appendRingLogEntry("12:00  Push  Anruf angezeigt", image = "ring_1.jpg")
+
+        config.clearRingLog()
+
+        assertTrue(config.ringLogEntries.isEmpty())
+        assertNull(RingSnapshotStore.existingFile(context, "ring_1.jpg"))
+    }
+
+    @Test
+    fun deleteUnreferencedRingSnapshots_keepsOnlyPicturesOfEntries() {
+        savePicture("ring_1.jpg")
+        savePicture("ring_orphan.jpg")
+        config.appendRingLogEntry("12:00  Push  Anruf angezeigt", image = "ring_1.jpg")
+
+        config.deleteUnreferencedRingSnapshots()
+
+        assertNotNull(RingSnapshotStore.existingFile(context, "ring_1.jpg"))
+        assertNull(RingSnapshotStore.existingFile(context, "ring_orphan.jpg"))
+    }
+
+    @Test
+    fun ringSnapshotStore_rejectsNamesOutsideItsFolder() {
+        val bitmap = Bitmap.createBitmap(4, 3, Bitmap.Config.ARGB_8888)
+        assertFalse(RingSnapshotStore.save(context, "../escape.jpg", bitmap))
+        assertFalse(RingSnapshotStore.save(context, "", bitmap))
+        assertNull(RingSnapshotStore.existingFile(context, "../shared_prefs/doorbell_device.xml"))
+    }
+
+    @Test
+    fun saveRingSnapshots_isOnByDefault_andExported() {
+        assertTrue(config.saveRingSnapshots)
+        config.saveRingSnapshots = false
+        assertFalse(JSONObject(config.exportToJson()).getJSONObject("settings").getBoolean("save_ring_snapshots"))
+    }
+
+    private fun savePicture(name: String) {
+        assertTrue(RingSnapshotStore.save(context, name, Bitmap.createBitmap(4, 3, Bitmap.Config.ARGB_8888)))
     }
 
     @Test

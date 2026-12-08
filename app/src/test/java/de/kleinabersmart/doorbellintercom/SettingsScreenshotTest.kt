@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.os.Looper
 import android.os.PowerManager
 import android.view.View
@@ -34,6 +35,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextLayoutResult
@@ -331,6 +333,9 @@ class SettingsScreenshotTest {
             composeTestRule.onNodeWithTag(SettingsTestTags.TELECOM_CALLS_SUMMARY).assertIsDisplayed()
                 .assertTextEquals(activity.getString(R.string.switch_telecom_calls_summary))
             composeTestRule.onNodeWithTag(SettingsTestTags.SWITCH_SYSTEM_CHECK_HINT).assertIsOn()
+            composeTestRule.onNodeWithTag(SettingsTestTags.SWITCH_SAVE_RING_SNAPSHOTS).assertIsOn()
+            composeTestRule.onNodeWithTag(SettingsTestTags.SAVE_RING_SNAPSHOTS_SUMMARY)
+                .assertTextEquals(activity.getString(R.string.switch_save_ring_snapshots_summary))
         }
     }
 
@@ -385,16 +390,46 @@ class SettingsScreenshotTest {
 
     @Test
     fun settingsRingLogEntries() {
-        // Oldest first: appendRingLogEntry puts the newest entry on top.
+        // Oldest first: appendRingLogEntry puts the newest entry on top. The newest ring ("Anruf
+        // angezeigt") has a saved camera picture, as CallController stores it.
         val config = AppConfig(app)
-        RING_LOG_ENTRIES.reversed().forEach(config::appendRingLogEntry)
+        assertTrue(RingSnapshotStore.save(app, RING_LOG_PICTURE, drawnCameraPicture()))
+        RING_LOG_ENTRIES.reversed().forEach { entry ->
+            config.appendRingLogEntry(entry, image = RING_LOG_PICTURE.takeIf { entry == RING_LOG_ENTRIES.first() })
+        }
         captureScreen(RingLogActivity::class.java, "settingsRingLogEntries") { activity ->
             assertComposeHosted(activity)
             assertComposeTitle(activity, R.string.section_ring_log)
-            composeTestRule.onNodeWithTag(SettingsTestTags.RING_LOG_TEXT).assertTextEquals(RING_LOG_ENTRIES.joinToString("\n"))
+            RING_LOG_ENTRIES.forEachIndexed { index, entry ->
+                composeTestRule.onNodeWithTag(SettingsTestTags.ringLogEntry(index)).assertTextEquals(entry)
+            }
+            composeTestRule.onNodeWithTag(SettingsTestTags.ringLogImage(0)).assertIsDisplayed().assertHasClickAction()
+            composeTestRule.onNodeWithTag(SettingsTestTags.ringLogImage(1)).assertDoesNotExist()
+            // The thumbnail is decoded in the background; capture it only once it is drawn.
+            val description = activity.getString(R.string.ring_log_image_description)
+            composeTestRule.waitUntil(IMAGE_LOAD_TIMEOUT_MS) {
+                composeTestRule.onAllNodesWithContentDescription(description).fetchSemanticsNodes().isNotEmpty()
+            }
             composeTestRule.onNodeWithTag(SettingsTestTags.BTN_COPY_RING_LOG).assertIsDisplayed().assertIsEnabled()
                 .assertTextEquals(activity.getString(R.string.btn_copy))
+            composeTestRule.onNodeWithTag(SettingsTestTags.BTN_CLEAR_RING_LOG).assertIsDisplayed().assertIsEnabled()
+                .assertTextEquals(activity.getString(R.string.btn_clear_ring_log))
         }
+    }
+
+    /** Stand-in for a camera still (1024 x 768 like CameraSnapshot): wall, door and a visitor. */
+    private fun drawnCameraPicture(): Bitmap {
+        val bitmap = Bitmap.createBitmap(1024, 768, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        canvas.drawColor(Color.rgb(0x8A, 0x8F, 0x96))
+        paint.color = Color.rgb(0x5B, 0x3A, 0x29)
+        canvas.drawRect(560f, 120f, 860f, 768f, paint)
+        paint.color = Color.rgb(0x2E, 0x4A, 0x7A)
+        canvas.drawRect(250f, 420f, 470f, 768f, paint)
+        paint.color = Color.rgb(0xE0, 0xB8, 0x98)
+        canvas.drawCircle(360f, 340f, 80f, paint)
+        return bitmap
     }
 
     @Test
@@ -626,6 +661,9 @@ class SettingsScreenshotTest {
         /** Mask character of PasswordVisualTransformation (as PasswordTransformationMethod). */
         private const val PASSWORD_MASK = '•'
         private const val CHECK_ISSUE_TAG_PREFIX = "check_issue_"
+
+        private const val RING_LOG_PICTURE = "ring_1763314927000.jpg"
+        private const val IMAGE_LOAD_TIMEOUT_MS = 5_000L
 
         /** Newest first, as RingLogActivity shows them (format of CallController). */
         private val RING_LOG_ENTRIES = listOf(

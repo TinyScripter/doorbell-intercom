@@ -15,6 +15,7 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import de.kleinabersmart.doorbellintercom.R
 import de.kleinabersmart.doorbellintercom.ui.settings.SettingsTestTags as Tags
 import de.kleinabersmart.doorbellintercom.ui.theme.DoorbellTheme
@@ -100,7 +101,19 @@ class RingingSettingsScreenTest {
             INITIAL.copy(ringInSilentMode = false, telecomCalls = true, showSystemCheckHint = false),
             events.last(),
         )
-        assertEquals(3, events.size)
+
+        node(Tags.SWITCH_SAVE_RING_SNAPSHOTS).performScrollTo().assert(hasRole(Role.Switch)).assertIsOn().performClick()
+        node(Tags.SWITCH_SAVE_RING_SNAPSHOTS).assertIsOff()
+        assertEquals(
+            INITIAL.copy(
+                ringInSilentMode = false,
+                telecomCalls = true,
+                showSystemCheckHint = false,
+                saveRingSnapshots = false,
+            ),
+            events.last(),
+        )
+        assertEquals(4, events.size)
     }
 
     @Test

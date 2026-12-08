@@ -60,11 +60,16 @@
     <string name="section_about">Über / Lizenzen</string>
     <string name="section_about_summary">Lizenz und Hinweise auf verwendete Fremdkomponenten</string>
     <string name="section_ring_log">Klingel-Protokoll</string>
-    <string name="section_ring_log_summary">Die letzten 20 Klingel-Ereignisse: Weg und Ergebnis</string>
-    <string name="ring_log_hint">Neueste zuerst. Hilft, wenn es nicht geklingelt hat: Ist das Klingeln angekommen, über welchen Weg (Push oder MQTT), und was ist daraus geworden?</string>
+    <string name="section_ring_log_summary">Die letzten 20 Klingel-Ereignisse: Weg, Ergebnis und Kamerabild</string>
+    <string name="ring_log_hint">Neueste zuerst. Hilft, wenn es nicht geklingelt hat: Ist das Klingeln angekommen, über welchen Weg (Push oder MQTT), und was ist daraus geworden? Ein Tipp auf ein Kamerabild zeigt es groß.</string>
     <string name="ring_log_empty">Noch kein Klingeln aufgezeichnet</string>
     <string name="btn_copy">Kopieren</string>
     <string name="toast_ring_log_copied">Klingel-Protokoll kopiert</string>
+    <string name="btn_clear_ring_log">Leeren</string>
+    <string name="title_clear_ring_log">Klingel-Protokoll leeren?</string>
+    <string name="message_clear_ring_log">Alle Einträge und gespeicherten Kamerabilder werden gelöscht.</string>
+    <string name="ring_log_image_description">Kamerabild beim Klingeln</string>
+    <string name="ring_log_image_open">Bild groß anzeigen</string>
     <string name="label_ring_duration">Klingeldauer: %1$d s</string>
     <string name="label_ringtone">Klingelton: %1$s</string>
     <string name="btn_choose_ringtone">Klingelton wählen</string>
@@ -72,6 +77,8 @@
     <string name="switch_telecom_calls">Klingeln als Anruf ins System einbinden (experimentell)</string>
     <string name="switch_telecom_calls_summary">Meldet jedes Klingeln als Anruf bei Android an: Ein Telefonat während des Gegensprechens hält die Sprechanlage an, Annehmen und Auflegen gehen auch über Uhr, Headset oder Auto. Der Ton der Klingel läuft dann als Anruf (Anruflautstärke). Ausschalten, falls der Ton zu leise ist oder aus der Hörmuschel kommt.</string>
     <string name="switch_system_check_hint">Auf dem Startbildschirm melden, wenn die Einrichtung unvollständig ist (die fehlenden Punkte stehen weiterhin oben in den Einstellungen)</string>
+    <string name="switch_save_ring_snapshots">Kamerabild im Klingel-Protokoll speichern</string>
+    <string name="switch_save_ring_snapshots_summary">Speichert bei jedem Klingeln das Standbild der Kamera, nur auf diesem Telefon. Die Bilder zeigen Besucher an der Tür; sie werden weder gesichert noch exportiert und mit den ältesten Einträgen des Protokolls (höchstens 20) wieder gelöscht.</string>
     <string name="status_call_held">Gehalten – ein Telefonat läuft. Zum Fortsetzen auf das Mikrofon tippen.</string>
     <string name="check_notify_answered_elsewhere">Benachrichtigen, wenn ein anderes Telefon abnimmt</string>
     <string name="answered_elsewhere_title">Türklingel beantwortet von: %1$s</string>

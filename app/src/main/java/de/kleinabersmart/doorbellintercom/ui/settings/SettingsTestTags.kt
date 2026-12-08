@@ -53,6 +53,8 @@ object SettingsTestTags {
     const val SWITCH_TELECOM_CALLS = "switch_telecom_calls"
     const val TELECOM_CALLS_SUMMARY = "telecom_calls_summary"
     const val SWITCH_SYSTEM_CHECK_HINT = "switch_system_check_hint"
+    const val SWITCH_SAVE_RING_SNAPSHOTS = "switch_save_ring_snapshots"
+    const val SAVE_RING_SNAPSHOTS_SUMMARY = "save_ring_snapshots_summary"
 
     // Push (settings_push.xml)
     const val FIELD_REGISTRATION_URL = "field_registration_url"
@@ -73,9 +75,21 @@ object SettingsTestTags {
     const val FIELD_WIREGUARD_TUNNEL = "field_wireguard_tunnel"
     const val SWITCH_SILENT_WHEN_UNREACHABLE = "switch_silent_when_unreachable"
 
-    // Klingel-Protokoll (settings_ring_log.xml)
+    // Klingel-Protokoll (settings_ring_log.xml); RING_LOG_TEXT ist der Hinweis ohne Einträge.
     const val RING_LOG_TEXT = "ring_log_text"
     const val BTN_COPY_RING_LOG = "btn_copy_ring_log"
+    const val BTN_CLEAR_RING_LOG = "btn_clear_ring_log"
+    const val CLEAR_RING_LOG_DIALOG = "clear_ring_log_dialog"
+    const val BTN_CLEAR_RING_LOG_CONFIRM = "btn_clear_ring_log_confirm"
+    const val BTN_CLEAR_RING_LOG_CANCEL = "btn_clear_ring_log_cancel"
+    const val RING_LOG_IMAGE_DIALOG = "ring_log_image_dialog"
+    const val BTN_RING_LOG_IMAGE_CLOSE = "btn_ring_log_image_close"
+
+    /** Text des Protokolleintrags an Position [index] (neuester zuerst). */
+    fun ringLogEntry(index: Int) = "ring_log_entry_$index"
+
+    /** Vorschaubild des Protokolleintrags an Position [index]. */
+    fun ringLogImage(index: Int) = "ring_log_image_$index"
 
     // Über / Lizenzen (settings_about.xml)
     const val ABOUT_VERSION = "about_version"

@@ -63,11 +63,16 @@
     <string name="section_about">About / Licenses</string>
     <string name="section_about_summary">License and third-party notices</string>
     <string name="section_ring_log">Ring log</string>
-    <string name="section_ring_log_summary">The last 20 rings: path and outcome</string>
-    <string name="ring_log_hint">Newest first. Helps when the phone did not ring: did the ring arrive, via which path (push or MQTT), and what happened to it?</string>
+    <string name="section_ring_log_summary">The last 20 rings: path, outcome and camera picture</string>
+    <string name="ring_log_hint">Newest first. Helps when the phone did not ring: did the ring arrive, via which path (push or MQTT), and what happened to it? Tap a camera picture to enlarge it.</string>
     <string name="ring_log_empty">No rings recorded yet</string>
     <string name="btn_copy">Copy</string>
     <string name="toast_ring_log_copied">Ring log copied</string>
+    <string name="btn_clear_ring_log">Clear</string>
+    <string name="title_clear_ring_log">Clear ring log?</string>
+    <string name="message_clear_ring_log">All entries and saved camera pictures will be deleted.</string>
+    <string name="ring_log_image_description">Camera picture at the ring</string>
+    <string name="ring_log_image_open">Show picture full screen</string>
     <string name="label_ring_duration">Ring duration: %1$d s</string>
     <string name="label_ringtone">Ringtone: %1$s</string>
     <string name="btn_choose_ringtone">Choose ringtone</string>
@@ -75,6 +80,8 @@
     <string name="switch_telecom_calls">Treat rings as phone calls (experimental)</string>
     <string name="switch_telecom_calls_summary">Registers each ring as a call with Android: a phone call during the intercom puts it on hold, and you can answer or hang up from a watch, headset or car. The doorbell audio then plays as a call (call volume). Turn off if audio is too quiet or comes from the earpiece.</string>
     <string name="switch_system_check_hint">Show a hint on the start screen when setup is incomplete (missing items are still listed at the top of the settings)</string>
+    <string name="switch_save_ring_snapshots">Save camera picture in the ring log</string>
+    <string name="switch_save_ring_snapshots_summary">Stores the camera\'s still picture at every ring, on this phone only. The pictures show visitors at your door; they are neither backed up nor exported and are deleted again together with the oldest log entries (at most 20).</string>
     <string name="status_call_held">On hold – a phone call is active. Tap the microphone to resume the intercom.</string>
     <string name="check_notify_answered_elsewhere">Notify when another phone answers</string>
     <string name="answered_elsewhere_title">Doorbell answered by: %1$s</string>
