@@ -25,11 +25,14 @@ data class ConnectionsSettingsUiState(
     val wireguardAutoVpn: Boolean = false,
     val wireguardTunnel: String = "",
     val silentWhenUnreachable: Boolean = false,
+    val p2pEnabled: Boolean = false,
+    val cameraUid: String = "",
+    val p2pAllowRelay: Boolean = true,
 )
 
 /**
- * Einstellungen: weitere Verbindungen (vorher settings_connections.xml): Türöffner-Webhook und
- * WireGuard-VPN. Zustandslos. Das Umschalten von Auto-VPN meldet die Seite gesondert über
+ * Einstellungen: weitere Verbindungen (vorher settings_connections.xml): Türöffner-Webhook,
+ * WireGuard-VPN und Reolink-P2P. Zustandslos. Das Umschalten von Auto-VPN meldet die Seite gesondert über
  * [onWireguardAutoVpnChange], weil die Activity danach die WireGuard-Berechtigung erfragt (wie
  * vorher der Klick-Listener des Schalters).
  */
@@ -84,7 +87,7 @@ fun ConnectionsSettingsScreen(
                 value = state.wireguardTunnel,
                 onValueChange = { onStateChange(state.copy(wireguardTunnel = it)) },
                 hint = stringResource(R.string.hint_wireguard_tunnel),
-                imeAction = ImeAction.Done,
+                onImeAction = { focusChain[2].requestFocus() },
                 modifier = Modifier
                     .focusRequester(focusChain[1])
                     .testTag(SettingsTestTags.FIELD_WIREGUARD_TUNNEL),
@@ -98,17 +101,54 @@ fun ConnectionsSettingsScreen(
                     .testTag(SettingsTestTags.SWITCH_SILENT_WHEN_UNREACHABLE),
             )
         }
+
+        // Reolink-P2P
+        SettingsCard {
+            SettingsSectionTitle(text = stringResource(R.string.section_p2p))
+            SettingsSummary(
+                text = stringResource(R.string.section_p2p_summary),
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+            SettingsSwitchRow(
+                text = stringResource(R.string.switch_p2p),
+                checked = state.p2pEnabled,
+                onCheckedChange = { onStateChange(state.copy(p2pEnabled = it)) },
+                modifier = Modifier
+                    .padding(bottom = 8.dp)
+                    .testTag(SettingsTestTags.SWITCH_P2P),
+            )
+            SettingsTextField(
+                value = state.cameraUid,
+                onValueChange = { onStateChange(state.copy(cameraUid = it)) },
+                hint = stringResource(R.string.hint_camera_uid),
+                imeAction = ImeAction.Done,
+                modifier = Modifier
+                    .focusRequester(focusChain[2])
+                    .testTag(SettingsTestTags.FIELD_CAMERA_UID),
+            )
+            SettingsCheckboxRow(
+                text = stringResource(R.string.check_p2p_relay),
+                checked = state.p2pAllowRelay,
+                onCheckedChange = { onStateChange(state.copy(p2pAllowRelay = it)) },
+                modifier = Modifier
+                    .padding(top = 8.dp)
+                    .testTag(SettingsTestTags.CHECK_P2P_RELAY),
+            )
+        }
     }
 }
 
-/** Türöffner-URL, WireGuard-Tunnel. */
-private const val CONNECTIONS_FIELD_COUNT = 2
+/** Türöffner-URL, WireGuard-Tunnel, Kamera-UID. */
+private const val CONNECTIONS_FIELD_COUNT = 3
 
 private val PreviewConnectionsState = ConnectionsSettingsUiState(
     doorOpenUrl = "https://ha.example.com/api/webhook/door_open",
     wireguardAutoVpn = true,
     wireguardTunnel = "home",
     silentWhenUnreachable = true,
+    p2pEnabled = true,
+    cameraUid = "95270000ABCDEFGH",
+    p2pAllowRelay = true,
 )
 
 @Composable

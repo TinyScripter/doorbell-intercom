@@ -97,7 +97,10 @@ class AboutScreenTest {
     fun linkifyWebUrls_aboutTexts_linkTheirAddresses() {
         val expected = mapOf(
             R.string.about_license to listOf("https://www.gnu.org/licenses/gpl-3.0.html"),
-            R.string.about_reolink_aio to listOf("https://github.com/starkillerOG/reolink_aio"),
+            R.string.about_reolink_aio to listOf(
+                "https://github.com/starkillerOG/reolink_aio",
+                "https://github.com/QuantumEntangledAndy/neolink",
+            ),
             R.string.about_feather_icons to listOf("https://github.com/feathericons/feather"),
             // Inside parentheses, followed by "):": neither character belongs to the address.
             R.string.about_libraries to listOf("https://www.apache.org/licenses/LICENSE-2.0"),
@@ -171,6 +174,7 @@ class AboutScreenTest {
         val EXPECTED_URLS = listOf(
             "https://www.gnu.org/licenses/gpl-3.0.html",
             "https://github.com/starkillerOG/reolink_aio",
+            "https://github.com/QuantumEntangledAndy/neolink",
             "https://github.com/feathericons/feather",
             "https://www.apache.org/licenses/LICENSE-2.0",
         )

@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
+import de.kleinabersmart.doorbellintercom.baichuan.BcConnectionPool
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -127,9 +128,11 @@ class CallController(private val context: Context, private val scope: CoroutineS
             return
         }
 
-        // Ohne Auto-VPN ist die Kamera nur im Heimnetz erreichbar: sonst nur leise melden.
-        // Der TCP-Test blockiert kurz und darf nicht auf dem Haupt-Thread laufen (Push-Empfänger).
-        if (config.silentWhenUnreachable && config.cameraHost.isNotBlank() && !WireGuardTunnel.isAutoVpnConfigured(config)) {
+        // Ohne Auto-VPN und ohne Reolink-P2P ist die Kamera nur im Heimnetz erreichbar: sonst nur
+        // leise melden. Der TCP-Test blockiert kurz und darf nicht auf dem Haupt-Thread laufen (Push-Empfänger).
+        if (config.silentWhenUnreachable && config.cameraHost.isNotBlank() &&
+            !WireGuardTunnel.isAutoVpnConfigured(config) && !config.cameraAccess().canUseP2p
+        ) {
             scope.launch {
                 if (WireGuardTunnel.isReachable(config.cameraHost)) {
                     startRinging(id, source, timestamp)
@@ -202,6 +205,13 @@ class CallController(private val context: Context, private val scope: CoroutineS
         timeoutJob = scope.launch {
             delay((ringing.endsAt - now).milliseconds)
             onTimeout(ringing.seq)
+        }
+        // Über Baichuan (vor allem per P2P) die Verbindung schon während des Klingelns aufbauen,
+        // damit Bild und Ton beim Annehmen sofort da sind; das Standbild nutzt sie gleich mit.
+        val access = config.cameraAccess()
+        if (config.baichuanVideo || access.canUseP2p) {
+            val appContext = context.applicationContext
+            BcConnectionPool.prewarm(access, ringing.endsAt - now) { uid -> AppConfig(appContext).cameraUid = uid }
         }
         scope.launch { loadPreview(ringing, image) }
     }

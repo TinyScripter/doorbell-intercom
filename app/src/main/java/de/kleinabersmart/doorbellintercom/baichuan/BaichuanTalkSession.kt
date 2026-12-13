@@ -14,13 +14,15 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.content.ContextCompat
+import de.kleinabersmart.doorbellintercom.CameraErrors
 import de.kleinabersmart.doorbellintercom.R
+import de.kleinabersmart.doorbellintercom.baichuan.p2p.P2pException
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Kapselt eine vollständige Gegensprech-Session: verbindet per Baichuan-TCP zur
- * Kamera, meldet an, erfasst das Mikrofon und streamt es in Echtzeit als ADPCM
+ * Kapselt eine vollständige Gegensprech-Session: nutzt die gemeinsame Baichuan-Verbindung
+ * zur Kamera (BcConnectionPool), erfasst das Mikrofon und streamt es in Echtzeit als ADPCM
  * (siehe BaichuanTalkClient). Läuft auf
  * einem eigenen Hintergrund-Thread, damit der blockierende Capture-/Sende-Loop
  * die Latenz nicht durch Coroutine-Scheduling o.ä. verschlechtert.
@@ -29,10 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class BaichuanTalkSession(
     private val context: Context,
-    private val host: String,
-    private val port: Int,
-    private val username: String,
-    private val password: String,
+    private val access: CameraAccess,
     private val channel: Int = 0,
     /** Verstärkungsfaktor für das Mikrofonsignal (1.0 = unverändert). */
     private val micGain: Float = 1.0f,
@@ -74,15 +73,24 @@ class BaichuanTalkSession(
             return
         }
 
-        val client = BaichuanTalkClient(host, port, username, password)
+        var lease: BcConnectionPool.Lease? = null
+        var client: BaichuanTalkClient? = null
         var audioRecord: AudioRecord? = null
         var effects: List<AudioEffect> = emptyList()
+        // Nur wer das Gegensprechen selbst gestartet hat, beendet es: Eine beim Aufbau schon
+        // abgebrochene Session darf das Gegensprechen einer neueren nicht abwürgen.
+        var talkStarted = false
         try {
-            Log.d(TAG, "Starte Talk-Session zu $host:$port Kanal $channel")
-            client.connect()
-            client.login()
+            Log.d(TAG, "Starte Talk-Session, Kanal $channel")
+            // Dieselbe Verbindung wie das Live-Bild, falls das über Baichuan läuft.
+            lease = BcConnectionPool.acquire(access)
+            // Der Aufbau über P2P kann länger dauern, als stop() wartet.
+            if (!running.get()) return
+            client = BaichuanTalkClient(lease.connection)
             val ability = client.getTalkAbility(channel)
+            if (!running.get()) return
             client.startTalk(channel, ability)
+            talkStarted = true
             postStatus(context.getString(R.string.status_talk_active))
 
             val sampleRate = ability.sampleRate
@@ -162,9 +170,12 @@ class BaichuanTalkSession(
                 }
             }
             Log.d(TAG, "Mikrofon-Loop beendet, $readCount Lese-Zyklen insgesamt")
-        } catch (e: BaichuanTalkClient.BaichuanAuthError) {
+        } catch (e: BaichuanAuthError) {
             Log.e(TAG, "Talk-Session fehlgeschlagen", e)
             postError(context.getString(R.string.status_talk_auth_failed))
+        } catch (e: P2pException) {
+            Log.e(TAG, "Talk-Session fehlgeschlagen", e)
+            postError(context.getString(R.string.status_talk_failed, CameraErrors.message(context, e)))
         } catch (e: Exception) {
             Log.e(TAG, "Talk-Session fehlgeschlagen", e)
             postError(context.getString(R.string.status_talk_failed, e.message))
@@ -175,11 +186,8 @@ class BaichuanTalkSession(
             }
             effects.forEach { it.release() }
             audioRecord?.release()
-            try {
-                client.stopTalk(channel)
-            } catch (_: Exception) {
-            }
-            client.close()
+            if (talkStarted && lease?.connection?.isOpen == true) client?.stopTalk(channel)
+            lease?.close()
             running.set(false)
             Log.d(TAG, "Talk-Session beendet und aufgeräumt")
         }

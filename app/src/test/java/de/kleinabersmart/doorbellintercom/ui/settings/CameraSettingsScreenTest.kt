@@ -137,6 +137,10 @@ class CameraSettingsScreenTest {
         node(Tags.CHECK_KEEP_ASPECT_RATIO).performClick()
         node(Tags.CHECK_KEEP_ASPECT_RATIO).assertIsOn()
         assertEquals(INITIAL.copy(duckWhileTalking = false), state)
+
+        node(Tags.CHECK_BAICHUAN_VIDEO).assert(hasRole(Role.Checkbox)).assertIsOff().performScrollTo().performClick()
+        node(Tags.CHECK_BAICHUAN_VIDEO).assertIsOn()
+        assertEquals(INITIAL.copy(duckWhileTalking = false, baichuanVideo = true), state)
     }
 
     @Test

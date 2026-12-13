@@ -37,7 +37,8 @@ class IntercomControls(
         if (talkSession != null) return
 
         val config = AppConfig(context)
-        if (config.cameraHost.isBlank()) {
+        val access = config.cameraAccess()
+        if (!access.isConfigured) {
             onTalkStatus(context.getString(R.string.status_camera_not_configured))
             return
         }
@@ -50,10 +51,7 @@ class IntercomControls(
 
         val session = BaichuanTalkSession(
             context = context,
-            host = config.cameraHost,
-            port = config.cameraBcPort,
-            username = config.cameraUsername,
-            password = config.cameraPassword,
+            access = access,
             micGain = config.micGainPercent / 100f,
             onError = { message ->
                 // Erst stoppen, dann melden – sonst leert die Activity beim

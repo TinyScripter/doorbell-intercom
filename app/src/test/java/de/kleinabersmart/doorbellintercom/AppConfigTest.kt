@@ -57,6 +57,45 @@ class AppConfigTest {
         }
     }
 
+    @Test
+    fun cameraAccess_p2pOffByDefault_relayAllowedOnceEnabled() {
+        config.cameraHost = "192.168.1.10"
+        with(config.cameraAccess()) {
+            assertTrue(isConfigured)
+            assertFalse("P2P ist Opt-in", canUseP2p)
+            assertTrue(p2pAllowRelay)
+            assertEquals(9000, port)
+        }
+
+        config.p2pEnabled = true
+        assertFalse("ohne UID kein P2P", config.cameraAccess().canUseP2p)
+        config.cameraUid = "95270000ABCDEFGH"
+        assertTrue(config.cameraAccess().canUseP2p)
+
+        // Nur UID, keine Adresse: unterwegs eingerichtet, trotzdem nutzbar.
+        config.cameraHost = ""
+        assertTrue(config.cameraAccess().isConfigured)
+        config.p2pEnabled = false
+        assertFalse(config.cameraAccess().isConfigured)
+    }
+
+    @Test
+    fun export_roundTripsP2pSettings() {
+        config.p2pEnabled = true
+        config.cameraUid = "95270000ABCDEFGH"
+        config.p2pAllowRelay = false
+        config.baichuanVideo = true
+        val json = config.exportToJson()
+        settingsPrefs().edit { clear() }
+
+        config.importFromJson(json)
+
+        assertTrue(config.p2pEnabled)
+        assertEquals("95270000ABCDEFGH", config.cameraUid)
+        assertFalse(config.p2pAllowRelay)
+        assertTrue(config.baichuanVideo)
+    }
+
     /** JSON kennt nur „Zahl“; die Typangabe stellt Long und Float wieder exakt her. */
     @Test
     fun exportThenImport_restoresAllTypes() {

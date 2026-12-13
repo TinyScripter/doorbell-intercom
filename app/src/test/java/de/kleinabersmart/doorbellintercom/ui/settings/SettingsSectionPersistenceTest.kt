@@ -78,6 +78,7 @@ class SettingsSectionPersistenceTest {
             cameraUsername = "admin"
             cameraPassword = "doorbell-secret"
             cameraRtspPath = "h264Preview_01_main"
+            baichuanVideo = false
             keepAspectRatio = true
             micGainPercent = 300
             duckWhileTalking = true
@@ -103,6 +104,9 @@ class SettingsSectionPersistenceTest {
             wireguardAutoVpn = false
             wireguardTunnel = "home"
             silentWhenUnreachable = true
+            p2pEnabled = false
+            cameraUid = ""
+            p2pAllowRelay = true
         }
     }
 
@@ -173,6 +177,7 @@ class SettingsSectionPersistenceTest {
         node(Tags.FIELD_CAMERA_USER).performTextReplacement(" viewer ")
         node(Tags.FIELD_CAMERA_PASS).performTextReplacement("  pass word  ")
         node(Tags.FIELD_CAMERA_RTSP_PATH).performTextReplacement(" //h265Preview_01_sub ")
+        node(Tags.CHECK_BAICHUAN_VIDEO).performScrollTo().performClick()
         node(Tags.CHECK_KEEP_ASPECT_RATIO).performScrollTo().performClick()
         node(Tags.CHECK_DUCK_WHILE_TALKING).performScrollTo().performClick()
         node(Tags.SLIDER_MIC_GAIN).setSliderValue(1240f)
@@ -192,6 +197,8 @@ class SettingsSectionPersistenceTest {
             assertEquals("viewer", cameraUsername)
             assertEquals("password is not trimmed", "  pass word  ", cameraPassword)
             assertEquals("h265Preview_01_sub", cameraRtspPath)
+            assertTrue(baichuanVideo)
+            assertTrue("_sub path selects the Baichuan sub stream", baichuanStreamIsSub)
             assertFalse(keepAspectRatio)
             assertFalse(duckWhileTalking)
             assertEquals(1200, micGainPercent)
@@ -448,6 +455,26 @@ class SettingsSectionPersistenceTest {
         assertEquals(Activity.RESULT_OK, resultCode(activity))
         assertServiceStartedOnce()
         assertNull("no permission needed without auto-VPN", shadowOf(activity).lastRequestedPermission)
+    }
+
+    @Test
+    fun connections_p2pSettingsSaved_uidNormalized() {
+        val activity = harness.launch(ConnectionsSettingsActivity::class.java).get()
+
+        node(Tags.SWITCH_P2P).performScrollTo().performClick()
+        node(Tags.FIELD_CAMERA_UID).performScrollTo().performTextReplacement(" 9527 0000 abcd efgh ")
+        node(Tags.CHECK_P2P_RELAY).performScrollTo().performClick()
+        activity.finish()
+
+        assertTrue(config.p2pEnabled)
+        assertEquals("95270000ABCDEFGH", config.cameraUid)
+        assertFalse(config.p2pAllowRelay)
+        with(config.cameraAccess()) {
+            assertTrue(canUseP2p)
+            assertFalse(p2pAllowRelay)
+            assertEquals("192.168.178.40", host)
+        }
+        assertEquals(Activity.RESULT_OK, resultCode(activity))
     }
 
     @Test

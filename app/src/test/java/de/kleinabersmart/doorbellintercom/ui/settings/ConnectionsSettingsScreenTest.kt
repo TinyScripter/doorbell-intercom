@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import de.kleinabersmart.doorbellintercom.ui.settings.SettingsTestTags as Tags
 import de.kleinabersmart.doorbellintercom.ui.theme.DoorbellTheme
@@ -84,8 +85,10 @@ class ConnectionsSettingsScreenTest {
     }
 
     @Test
-    fun imeNext_skipsAutoVpnSwitch_doneOnTunnel() {
-        composeTestRule.assertImeChain(listOf(Tags.FIELD_DOOR_OPEN_URL, Tags.FIELD_WIREGUARD_TUNNEL), keyboard)
+    fun imeNext_skipsSwitches_doneOnUid() {
+        composeTestRule.assertImeChain(
+            listOf(Tags.FIELD_DOOR_OPEN_URL, Tags.FIELD_WIREGUARD_TUNNEL, Tags.FIELD_CAMERA_UID), keyboard
+        )
         assertTrue(events.isEmpty())
     }
 
@@ -106,6 +109,21 @@ class ConnectionsSettingsScreenTest {
 
         node(Tags.SWITCH_SILENT_WHEN_UNREACHABLE).assertIsOff()
         assertEquals(INITIAL.copy(silentWhenUnreachable = false), events.single())
+    }
+
+    @Test
+    fun p2pControls_reportTheirOwnValues() {
+        node(Tags.SWITCH_P2P).performScrollTo().assert(hasRole(Role.Switch)).assertIsOff().performClick()
+        assertEquals(INITIAL.copy(p2pEnabled = true), events.last())
+
+        node(Tags.FIELD_CAMERA_UID).performScrollTo().performTextReplacement("95270000ABCDEFGH")
+        assertEquals(INITIAL.copy(p2pEnabled = true, cameraUid = "95270000ABCDEFGH"), events.last())
+        assertFalse(node(Tags.FIELD_CAMERA_UID).isPassword())
+
+        node(Tags.CHECK_P2P_RELAY).performScrollTo().assert(hasRole(Role.Checkbox)).assertIsOn().performClick()
+        node(Tags.CHECK_P2P_RELAY).assertIsOff()
+        assertEquals(INITIAL.copy(p2pEnabled = true, cameraUid = "95270000ABCDEFGH", p2pAllowRelay = false), state)
+        assertEquals(3, events.size)
     }
 
     @Test

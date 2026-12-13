@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Base64
+import de.kleinabersmart.doorbellintercom.baichuan.CameraAccess
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -16,8 +17,9 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 
 /**
- * Zentrale Ablage für die Verbindungsdaten. Alles läuft rein lokal im LAN,
- * daher genügt eine simple SharedPreferences-Ablage ohne Verschlüsselung.
+ * Zentrale Ablage für die Verbindungsdaten. Die Zugangsdaten verlassen das Gerät nur zur Kamera
+ * (im Heimnetz, per VPN oder über Reolink-P2P, dort verschlüsselt angemeldet), daher genügt
+ * eine simple SharedPreferences-Ablage ohne Verschlüsselung.
  * Für den produktiven Einsatz auf einem nicht rein privaten Gerät:
  * EncryptedSharedPreferences (androidx.security) verwenden.
  *
@@ -104,9 +106,56 @@ class AppConfig(context: Context) {
         get() = prefs.getString(KEY_CAMERA_RTSP_PATH, "h264Preview_01_main") ?: "h264Preview_01_main"
         set(value) = prefs.edit().putString(KEY_CAMERA_RTSP_PATH, value).apply()
 
+    /**
+     * UID der Kamera für Reolink-P2P. Liest die App im Heimnetz selbst über Baichuan aus
+     * (BcConnectionPool), kann aber auch von Hand eingetragen werden.
+     */
+    var cameraUid: String
+        get() = prefs.getString(KEY_CAMERA_UID, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CAMERA_UID, value).apply()
+
+    /**
+     * Zugriff von unterwegs über Reolink-P2P (Baichuan über UDP, vermittelt von Reolinks
+     * Servern): Live-Bild, Ton und Gegensprechen ohne VPN und ohne Portfreigabe.
+     */
+    var p2pEnabled: Boolean
+        get() = prefs.getBoolean(KEY_P2P_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_P2P_ENABLED, value).apply()
+
+    /**
+     * P2P auch über Reolinks Relay-Server statt nur direkt. Im Mobilfunk klappt der direkte Weg
+     * meist nicht; Bild und Ton bleiben AES-verschlüsselt, laufen aber über fremde Server.
+     */
+    var p2pAllowRelay: Boolean
+        get() = prefs.getBoolean(KEY_P2P_ALLOW_RELAY, true)
+        set(value) = prefs.edit().putBoolean(KEY_P2P_ALLOW_RELAY, value).apply()
+
+    /** Alles für eine Baichuan-Verbindung (Heimnetz, VPN oder P2P), siehe BcConnectionPool. */
+    fun cameraAccess(): CameraAccess = CameraAccess(
+        host = cameraHost,
+        port = cameraBcPort,
+        username = cameraUsername,
+        password = cameraPassword,
+        uid = cameraUid,
+        p2pEnabled = p2pEnabled,
+        p2pAllowRelay = p2pAllowRelay
+    )
+
     /** RTSP-Adresse des Live-Bilds samt Zugangsdaten (Port 554 ist bei Reolink fest). */
     fun rtspUrl(): String =
         "rtsp://${Uri.encode(cameraUsername)}:${Uri.encode(cameraPassword)}@$cameraHost:554/$cameraRtspPath"
+
+    /**
+     * Live-Bild und Ton über das Baichuan-Protokoll (BaichuanLiveClient) statt RTSP. Teilt sich die
+     * Verbindung mit dem Gegensprechen; Vorstufe zum Zugriff von unterwegs über Reolink-P2P.
+     */
+    var baichuanVideo: Boolean
+        get() = prefs.getBoolean(KEY_BAICHUAN_VIDEO, false)
+        set(value) = prefs.edit().putBoolean(KEY_BAICHUAN_VIDEO, value).apply()
+
+    /** Haupt- oder Sub-Stream für Baichuan, passend zum RTSP-Pfad (…_sub wählt den Sub-Stream). */
+    val baichuanStreamIsSub: Boolean
+        get() = cameraRtspPath.contains("_sub")
 
     /** Seitenverhältnis beim Video beibehalten (Letterboxing) statt zu verzerren. */
     var keepAspectRatio: Boolean
@@ -415,6 +464,10 @@ class AppConfig(context: Context) {
         private const val KEY_CAMERA_PASS = "camera_pass"
         private const val KEY_CAMERA_RTSP_PATH = "camera_rtsp_path"
         private const val KEY_KEEP_ASPECT_RATIO = "keep_aspect_ratio"
+        private const val KEY_BAICHUAN_VIDEO = "baichuan_video"
+        private const val KEY_CAMERA_UID = "camera_uid"
+        private const val KEY_P2P_ENABLED = "p2p_enabled"
+        private const val KEY_P2P_ALLOW_RELAY = "p2p_allow_relay"
         private const val KEY_MIC_GAIN_PERCENT = "mic_gain_percent"
         private const val KEY_DUCK_WHILE_TALKING = "duck_while_talking"
         private const val KEY_VIDEO_START_BUFFER_MS = "video_start_buffer_ms"

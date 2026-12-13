@@ -48,7 +48,7 @@ class DirectRtspClient(
     private val rebufferMs: Int = AppConfig.VIDEO_REBUFFER_DEFAULT_MS,
     private val onConnected: () -> Unit = {},
     private val onError: (String) -> Unit = {}
-) {
+) : LiveStream {
     /** Ein Player mit eigenem Nachhol-Zustand. */
     private class Stream(val player: ExoPlayer, val name: String, val targetBufferMs: Long) {
         var speed = 1f
@@ -82,7 +82,7 @@ class DirectRtspClient(
         }
     }
 
-    fun start() {
+    override fun start() {
         val videoPlayer = buildPlayer()
         val videoStream = Stream(videoPlayer, "Video", maxOf(startBufferMs.toLong(), MIN_VIDEO_TARGET_BUFFER_MS))
         video = videoStream
@@ -230,7 +230,7 @@ class DirectRtspClient(
     }
 
     /** Ton ein-/ausschalten, ohne die Verbindung neu aufzubauen. */
-    fun setMuted(muted: Boolean) {
+    override fun setMuted(muted: Boolean) {
         this.muted = muted
         applyVolume()
     }
@@ -241,7 +241,7 @@ class DirectRtspClient(
      * Dieses Echo kommt erst nach der Puffer- und Netzwerkverzögerung an, daher wird
      * erst danach wieder laut gestellt.
      */
-    fun setDucked(enabled: Boolean) {
+    override fun setDucked(enabled: Boolean) {
         mainHandler.removeCallbacks(unduckRunnable)
         if (enabled) {
             if (!ducked) Log.d(TAG, "Dämpfung an")
@@ -260,7 +260,7 @@ class DirectRtspClient(
      * (Lautsprecher, Bluetooth) und gehört zur Echo-Unterdrückung des Anrufs. Lautstärke ist
      * dann die Anruflautstärke. Ohne Telecom bleibt es beim Medienton.
      */
-    fun setVoiceCall(enabled: Boolean) {
+    override fun setVoiceCall(enabled: Boolean) {
         if (voiceCall == enabled) return
         voiceCall = enabled
         Log.d(TAG, if (enabled) "Ton als Sprachanruf" else "Ton als Medium")
@@ -296,7 +296,7 @@ class DirectRtspClient(
         else -> state.toString()
     }
 
-    fun stop() {
+    override fun stop() {
         mainHandler.removeCallbacks(catchUpRunnable)
         mainHandler.removeCallbacks(unduckRunnable)
         ducked = false

@@ -30,6 +30,7 @@ data class CameraSettingsUiState(
     val user: String = "",
     val password: String = "",
     val rtspPath: String = "",
+    val baichuanVideo: Boolean = false,
     val keepAspectRatio: Boolean = false,
     val micGainPercent: Int = MIC_GAIN_RANGE.first,
     val duckWhileTalking: Boolean = false,
@@ -49,7 +50,7 @@ data class CameraSettingsUiState(
 
 /**
  * Einstellungen: Kamera (vorher settings_camera.xml): Adresse, Zugangsdaten und RTSP-Pfad,
- * Seitenverhältnis, Mikrofon-Lautstärke und Video-Puffer. Zustandslos; jede Änderung geht als
+ * Videoquelle (RTSP oder Baichuan), Seitenverhältnis, Mikrofon-Lautstärke und Video-Puffer. Zustandslos; jede Änderung geht als
  * neuer Zustand an [onStateChange], gespeichert wird beim Verlassen der Seite in der Activity.
  *
  * "Weiter" auf der Tastatur springt der Reihe nach durch die fünf Textfelder, "Fertig" im
@@ -118,12 +119,18 @@ fun CameraSettingsScreen(
                     .testTag(SettingsTestTags.FIELD_CAMERA_RTSP_PATH),
             )
             SettingsCheckboxRow(
+                text = stringResource(R.string.check_baichuan_video),
+                checked = state.baichuanVideo,
+                onCheckedChange = { onStateChange(state.copy(baichuanVideo = it)) },
+                modifier = Modifier
+                    .padding(top = 12.dp)
+                    .testTag(SettingsTestTags.CHECK_BAICHUAN_VIDEO),
+            )
+            SettingsCheckboxRow(
                 text = stringResource(R.string.check_keep_aspect_ratio),
                 checked = state.keepAspectRatio,
                 onCheckedChange = { onStateChange(state.copy(keepAspectRatio = it)) },
-                modifier = Modifier
-                    .padding(top = 12.dp)
-                    .testTag(SettingsTestTags.CHECK_KEEP_ASPECT_RATIO),
+                modifier = Modifier.testTag(SettingsTestTags.CHECK_KEEP_ASPECT_RATIO),
             )
             SettingsSliderRow(
                 label = stringResource(R.string.label_mic_gain, state.micGainPercent),

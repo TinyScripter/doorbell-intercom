@@ -3,12 +3,19 @@ package de.kleinabersmart.doorbellintercom
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.ui.PlayerView
+import de.kleinabersmart.doorbellintercom.baichuan.BaichuanVideoStream
+import de.kleinabersmart.doorbellintercom.baichuan.BcConnectionPool
+import de.kleinabersmart.doorbellintercom.baichuan.CameraRoute
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
  * Live-Bild für Haupt- und Klingelbildschirm: baut außerhalb des Heimnetzes zuerst den
- * VPN-Tunnel auf (siehe WireGuardTunnel), danach den RTSP-Stream (DirectRtspClient).
+ * VPN-Tunnel auf (siehe WireGuardTunnel), danach den Stream – per RTSP (DirectRtspClient) oder per
+ * Baichuan (BaichuanLiveClient): wenn eingestellt, und immer dann, wenn die Kamera nur über
+ * Reolink-P2P erreichbar ist.
  *
  * [start] gehört in onStart, [stop] in onStop. Den Tunnel gibt erst [releaseVpn] frei – der
  * Hauptbildschirm behält ihn beim Wechsel in die Einstellungen, der Klingelbildschirm bis
@@ -24,7 +31,7 @@ class LiveViewController(
 ) {
     /** Eigenes Token statt der Activity: WireGuardTunnel hält es, solange der Tunnel gebraucht wird. */
     private val vpnOwner = Any()
-    private var client: DirectRtspClient? = null
+    private var client: LiveStream? = null
     private var job: Job? = null
 
     /** Ton des Live-Bilds; gilt auch für einen erst später gestarteten Stream. */
@@ -52,26 +59,52 @@ class LiveViewController(
         }
     }
 
-    private fun startStream() {
+    private suspend fun startStream() {
         val config = AppConfig(activity)
-        if (config.cameraHost.isBlank()) {
+        val access = config.cameraAccess()
+        if (!access.isConfigured) {
             if (reportConnection) onStatus(activity.getString(R.string.status_camera_not_configured))
             return
         }
         if (reportConnection) onStatus(activity.getString(R.string.status_connecting))
-        client = DirectRtspClient(
-            context = activity,
-            rtspUrl = config.rtspUrl(),
-            playerView = playerView,
-            keepAspectRatio = config.keepAspectRatio,
-            muted = muted,
-            startBufferMs = config.videoStartBufferMs,
-            rebufferMs = config.videoRebufferMs,
-            onConnected = { if (reportConnection) onStatus(activity.getString(R.string.status_connected)) },
-            onError = onStatus
-        ).also {
+        // RTSP gibt es über P2P nicht: Ist die Kamera nicht direkt erreichbar, läuft das Bild über Baichuan.
+        val useBaichuan = config.baichuanVideo || (access.canUseP2p &&
+            (config.cameraHost.isBlank() || !withContext(Dispatchers.IO) { WireGuardTunnel.isReachable(config.cameraHost) }))
+        client = if (useBaichuan) {
+            val appContext = activity.applicationContext
+            BaichuanLiveClient(
+                context = activity,
+                access = access,
+                preferredStream = if (config.baichuanStreamIsSub) BaichuanVideoStream.Stream.SUB else BaichuanVideoStream.Stream.MAIN,
+                playerView = playerView,
+                keepAspectRatio = config.keepAspectRatio,
+                muted = muted,
+                jitterBufferMs = config.videoStartBufferMs,
+                onConnected = { route -> if (reportConnection) onStatus(activity.getString(connectedText(route))) },
+                onReconnecting = { if (reportConnection) onStatus(activity.getString(R.string.status_reconnecting)) },
+                onError = onStatus,
+                onUidLearned = { uid -> AppConfig(appContext).cameraUid = uid }
+            )
+        } else {
+            DirectRtspClient(
+                context = activity,
+                rtspUrl = config.rtspUrl(),
+                playerView = playerView,
+                keepAspectRatio = config.keepAspectRatio,
+                muted = muted,
+                startBufferMs = config.videoStartBufferMs,
+                rebufferMs = config.videoRebufferMs,
+                onConnected = { if (reportConnection) onStatus(activity.getString(R.string.status_connected)) },
+                onError = onStatus
+            )
+        }.also {
             it.start()
             it.setVoiceCall(voiceCall)
+        }
+        // Live-Bild per RTSP im Heimnetz, P2P an, UID noch unbekannt: kurz über Baichuan nachfragen.
+        if (!useBaichuan && access.p2pEnabled && access.uid.isBlank()) {
+            val appContext = activity.applicationContext
+            BcConnectionPool.prewarm(access.copy(p2pEnabled = false), holdMs = 0) { uid -> AppConfig(appContext).cameraUid = uid }
         }
     }
 
@@ -85,6 +118,12 @@ class LiveViewController(
     /** Dämpft den Ton, während man ins Mikrofon spricht (siehe IntercomControls). */
     fun setDucked(ducked: Boolean) {
         client?.setDucked(ducked)
+    }
+
+    private fun connectedText(route: CameraRoute) = when (route) {
+        CameraRoute.LAN -> R.string.status_connected
+        CameraRoute.P2P_DIRECT -> R.string.status_connected_p2p_direct
+        CameraRoute.P2P_RELAY -> R.string.status_connected_p2p_relay
     }
 
     fun releaseVpn() {

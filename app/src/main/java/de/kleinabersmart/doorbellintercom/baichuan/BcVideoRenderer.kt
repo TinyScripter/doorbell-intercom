@@ -1,0 +1,249 @@
+package de.kleinabersmart.doorbellintercom.baichuan
+
+import android.media.MediaCodec
+import android.media.MediaFormat
+import android.os.Build
+import android.os.SystemClock
+import android.util.Log
+import android.view.Surface
+import java.nio.ByteBuffer
+import java.util.ArrayDeque
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+/**
+ * Dekodiert die Video-Frames des Baichuan-Streams mit MediaCodec direkt auf eine [Surface] und
+ * zeigt sie im Takt der Kamera-Zeitstempel (siehe [PlayoutClock]); [jitterUs] Verzögerung fangen
+ * Schwankungen im Netz ab. Selbst takten ist nötig, weil eine TextureView die Render-Zeitstempel
+ * von MediaCodec ignoriert und jeden Frame sofort zeigt.
+ *
+ * Läuft auf einem eigenen Thread. Hängt die Wiedergabe hinterher (Decoder zu langsam, Netz-Stau),
+ * wird bis zum nächsten I-Frame verworfen, statt eine wachsende Verzögerung mitzuschleppen.
+ */
+internal class BcVideoRenderer(
+    jitterUs: Long,
+    /** Neue Bildgröße (ohne Ränder), auf dem Decoder-Thread. */
+    private val onVideoSize: (width: Int, height: Int) -> Unit
+) {
+    private class Frame(val video: BcMedia.Video, val presentAtUs: Long)
+
+    private val clock = PlayoutClock(jitterUs)
+    private val queue = LinkedBlockingQueue<Frame>(MAX_QUEUED_FRAMES)
+    /** Schützt den Decoder: [setSurface] gibt ihn vom Main-Thread aus frei, bevor die Surface verschwindet. */
+    private val codecLock = Any()
+    private var codec: MediaCodec? = null
+    private var surface: Surface? = null
+    /** Dekodierte, noch nicht fällige Bilder: Index des Ausgabepuffers und Anzeigezeit. */
+    private val decoded = ArrayDeque<Pair<Int, Long>>()
+    private val bufferInfo = MediaCodec.BufferInfo()
+    private var pending: Frame? = null
+    @Volatile private var waitForKeyFrame = true
+    @Volatile private var running = false
+    private var thread: Thread? = null
+    private var width = DEFAULT_WIDTH
+    private var height = DEFAULT_HEIGHT
+    private var dropped = 0
+    private var rendered = 0
+    private var late = 0
+    private var lastStatsAt = 0L
+
+    fun start() {
+        running = true
+        thread = Thread(::loop, "BaichuanVideo").apply { start() }
+    }
+
+    fun stop() {
+        running = false
+        thread?.join(STOP_TIMEOUT_MS)
+        thread = null
+        synchronized(codecLock) { releaseCodec() }
+        queue.clear()
+        Log.d(TAG, "Video beendet: $rendered gezeigt, $late verspätet, $dropped verworfen")
+    }
+
+    /** Neue Ausgabefläche oder null, wenn sie verschwindet; dann wird der Decoder sofort freigegeben. */
+    fun setSurface(surface: Surface?) {
+        synchronized(codecLock) {
+            releaseCodec()
+            this.surface = surface
+            waitForKeyFrame = true
+        }
+    }
+
+    /** Stream-Infos vom Anfang des Streams: Größe für die Decoder-Konfiguration. */
+    fun onInfo(info: BcMedia.Info) {
+        if (info.width > 0 && info.height > 0) {
+            width = info.width
+            height = info.height
+        }
+    }
+
+    /** Vom Lese-Thread der Verbindung. */
+    fun submit(video: BcMedia.Video) {
+        val now = SystemClock.elapsedRealtimeNanos() / 1000
+        val frame = Frame(video, clock.schedule(video.microseconds, now))
+        if (waitForKeyFrame && !video.keyFrame) {
+            dropped++
+            return
+        }
+        if (video.keyFrame) waitForKeyFrame = false
+        if (!queue.offer(frame)) {
+            // Der Decoder kommt nicht hinterher: alles verwerfen und beim nächsten I-Frame neu ansetzen.
+            dropped += queue.size + 1
+            queue.clear()
+            waitForKeyFrame = true
+            Log.w(TAG, "Video-Rückstau, verwerfe bis zum nächsten I-Frame")
+        }
+    }
+
+    private fun loop() {
+        while (running) {
+            val frame = pending ?: queue.poll(POLL_MS, TimeUnit.MILLISECONDS)
+            pending = null
+            synchronized(codecLock) {
+                try {
+                    if (frame != null && !feed(frame)) pending = frame
+                    drain()
+                    renderDue()
+                    logStats()
+                } catch (e: Exception) {
+                    // z. B. Surface verschwunden oder Decoder-Fehler: neu konfigurieren beim nächsten I-Frame.
+                    Log.w(TAG, "Video-Decoder-Fehler: ${e.message}")
+                    releaseCodec()
+                    pending = null
+                    waitForKeyFrame = true
+                }
+            }
+        }
+    }
+
+    /** False, wenn der Decoder gerade keinen Eingabepuffer frei hat; der Frame bleibt dann liegen. */
+    private fun feed(frame: Frame): Boolean {
+        var decoder = codec
+        if (decoder == null) {
+            val target = surface
+            if (target == null || !frame.video.keyFrame) {
+                dropped++
+                return true
+            }
+            decoder = configure(frame.video, target) ?: run {
+                dropped++
+                return true
+            }
+        }
+        val index = decoder.dequeueInputBuffer(INPUT_TIMEOUT_US)
+        if (index < 0) return false
+        val input: ByteBuffer = decoder.getInputBuffer(index) ?: return false
+        val data = frame.video.data
+        if (data.size > input.capacity()) {
+            Log.w(TAG, "Frame zu groß für den Decoder (${data.size} > ${input.capacity()} Bytes)")
+            decoder.queueInputBuffer(index, 0, 0, frame.presentAtUs, 0)
+            waitForKeyFrame = true
+            dropped++
+            return true
+        }
+        input.clear()
+        input.put(data)
+        val flags = if (frame.video.keyFrame) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+        decoder.queueInputBuffer(index, 0, data.size, frame.presentAtUs, flags)
+        return true
+    }
+
+    private fun configure(keyFrame: BcMedia.Video, target: Surface): MediaCodec? {
+        val config = NalUnits.codecConfig(keyFrame.codec, keyFrame.data)
+        if (config == null) {
+            Log.w(TAG, "I-Frame ohne Codec-Konfiguration (SPS/PPS), warte auf den nächsten")
+            return null
+        }
+        val format = MediaFormat.createVideoFormat(keyFrame.codec.mimeType, width, height).apply {
+            config.forEachIndexed { i, csd -> setByteBuffer("csd-$i", ByteBuffer.wrap(csd)) }
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(width * height, MIN_INPUT_SIZE))
+            setInteger(MediaFormat.KEY_PRIORITY, 0) // Echtzeit
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+        }
+        val decoder = MediaCodec.createDecoderByType(keyFrame.codec.mimeType)
+        try {
+            decoder.configure(format, target, null, 0)
+            decoder.start()
+        } catch (e: Exception) {
+            decoder.release()
+            throw e
+        }
+        codec = decoder
+        Log.d(TAG, "Decoder ${decoder.name} für ${keyFrame.codec} ${width}x$height gestartet")
+        return decoder
+    }
+
+    private fun drain() {
+        val decoder = codec ?: return
+        while (true) {
+            val index = decoder.dequeueOutputBuffer(bufferInfo, 0)
+            when {
+                index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> reportSize(decoder.outputFormat)
+                index >= 0 -> decoded.addLast(index to bufferInfo.presentationTimeUs)
+                else -> return
+            }
+        }
+    }
+
+    /** Zeigt fällige Bilder; zu viele zurückgehaltene würden den Decoder blockieren. */
+    private fun renderDue() {
+        val decoder = codec ?: return
+        val now = SystemClock.elapsedRealtimeNanos() / 1000
+        while (decoded.isNotEmpty()) {
+            val (index, presentAt) = decoded.first()
+            if (presentAt > now && decoded.size <= MAX_HELD_OUTPUTS) return
+            decoded.removeFirst()
+            if (presentAt < now - LATE_US) late++
+            decoder.releaseOutputBuffer(index, true)
+            rendered++
+        }
+    }
+
+    private fun logStats() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastStatsAt < STATS_INTERVAL_MS) return
+        if (lastStatsAt != 0L) {
+            Log.d(TAG, "Video: $rendered gezeigt, $late verspätet, $dropped verworfen, Warteschlange ${queue.size}")
+        }
+        lastStatsAt = now
+    }
+
+    private fun reportSize(format: MediaFormat) {
+        var w = format.getInteger(MediaFormat.KEY_WIDTH)
+        var h = format.getInteger(MediaFormat.KEY_HEIGHT)
+        if (format.containsKey("crop-right") && format.containsKey("crop-left")) {
+            w = format.getInteger("crop-right") - format.getInteger("crop-left") + 1
+            h = format.getInteger("crop-bottom") - format.getInteger("crop-top") + 1
+        }
+        Log.d(TAG, "Bildgröße ${w}x$h")
+        onVideoSize(w, h)
+    }
+
+    private fun releaseCodec() {
+        val decoder = codec ?: return
+        codec = null
+        decoded.clear()
+        try {
+            decoder.stop()
+        } catch (_: Exception) {
+            // Schon in einem Fehlerzustand; release räumt trotzdem auf.
+        }
+        decoder.release()
+    }
+
+    private companion object {
+        const val TAG = "BcVideoRenderer"
+        const val DEFAULT_WIDTH = 1920
+        const val DEFAULT_HEIGHT = 1080
+        const val MIN_INPUT_SIZE = 1 shl 20
+        /** Etwa 3 s bei 20 Bildern/s. */
+        const val MAX_QUEUED_FRAMES = 60
+        const val MAX_HELD_OUTPUTS = 4
+        const val POLL_MS = 5L
+        const val INPUT_TIMEOUT_US = 5_000L
+        const val LATE_US = 50_000L
+        const val STOP_TIMEOUT_MS = 1000L
+        const val STATS_INTERVAL_MS = 10_000L
+    }
+}

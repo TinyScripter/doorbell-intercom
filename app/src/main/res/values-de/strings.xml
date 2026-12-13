@@ -11,6 +11,15 @@
     <string name="status_connected">Verbunden</string>
     <string name="toast_settings_saved">Einstellungen gespeichert</string>
     <string name="status_rtsp_error">RTSP-Fehler: %1$s – %2$s</string>
+    <string name="status_baichuan_failed">Live-Bild (Baichuan) fehlgeschlagen: %1$s</string>
+    <string name="status_baichuan_auth_failed">Live-Bild fehlgeschlagen: Kamera hat die Zugangsdaten abgelehnt (Benutzername/Passwort prüfen)</string>
+    <string name="status_baichuan_ended">Verbindung zur Kamera unterbrochen</string>
+    <string name="status_reconnecting">Verbindung unterbrochen – verbinde neu …</string>
+    <string name="status_connected_p2p_direct">Verbunden über Reolink-P2P (direkt)</string>
+    <string name="status_connected_p2p_relay">Verbunden über Reolink-P2P (Reolink-Server)</string>
+    <string name="status_p2p_servers_unreachable">Reolink-P2P: keine Verbindung zu den Reolink-Servern (Internet?)</string>
+    <string name="status_p2p_camera_not_registered">Reolink-P2P: Kamera bei Reolink nicht erreichbar (UID prüfen, Kamera offline?)</string>
+    <string name="status_p2p_connect_failed">Reolink-P2P: keine Verbindung zur Kamera (Reolink-Server erlauben?)</string>
 
     <string name="btn_talk_start">Sprechen</string>
     <string name="btn_talk_stop">Stumm schalten</string>
@@ -44,6 +53,7 @@
     <string name="hint_camera_pass">Kamera-Passwort</string>
     <string name="hint_camera_rtsp_path">RTSP-Pfad für Video (Standard: h264Preview_01_main)</string>
     <string name="check_keep_aspect_ratio">Seitenverhältnis beibehalten (keine Verzerrung)</string>
+    <string name="check_baichuan_video">Live-Bild über den Baichuan-Port statt RTSP (experimentell; der RTSP-Pfad wählt Haupt- oder Sub-Stream)</string>
     <string name="label_mic_gain">Mikrofon-Lautstärke beim Sprechen: %1$d %%</string>
     <string name="check_duck_while_talking">Klingel-Ton beim Sprechen dämpfen (verhindert das eigene Echo)</string>
     <string name="label_video_start_buffer">Video-Puffer beim Start: %1$d ms (kleiner = weniger Verzögerung)</string>
@@ -56,7 +66,12 @@
     <string name="section_push_settings_summary">UnifiedPush, MQTT, Benachrichtigung wenn ein anderes Telefon abnimmt</string>
     <string name="section_notifications">Benachrichtigungen</string>
     <string name="section_connections">Weitere Verbindungen</string>
-    <string name="section_connections_summary">Türöffner, VPN</string>
+    <string name="section_connections_summary">Türöffner, VPN, Reolink-P2P</string>
+    <string name="section_p2p">Reolink-P2P (unterwegs ohne VPN)</string>
+    <string name="section_p2p_summary">Live-Bild, Ton und Gegensprechen von unterwegs über Reolinks P2P-Dienst, ohne VPN und ohne Portfreigabe. In der Kamera muss UID/P2P aktiviert sein. Zu Hause verbindet die App weiter direkt. Tipp: einen eigenen Kamera-Benutzer für die App anlegen.</string>
+    <string name="switch_p2p">Reolink-P2P verwenden, wenn die Kamera nicht direkt erreichbar ist</string>
+    <string name="hint_camera_uid">UID der Kamera (wird im Heimnetz automatisch gelesen)</string>
+    <string name="check_p2p_relay">Über Reolink-Server weiterleiten erlauben (im Mobilfunk meist nötig; Bild und Ton bleiben verschlüsselt)</string>
     <string name="section_about">Über / Lizenzen</string>
     <string name="section_about_summary">Lizenz und Hinweise auf verwendete Fremdkomponenten</string>
     <string name="section_ring_log">Klingel-Protokoll</string>
@@ -138,7 +153,7 @@
     <string name="about_version">Version %1$s</string>
     <string name="about_license">Diese App ist freie Software: Du kannst sie unter den Bedingungen der GNU General Public License Version 3 (GPLv3) der Free Software Foundation weitergeben und/oder verändern. Sie wird ohne jede Gewährleistung bereitgestellt.\n\nhttps://www.gnu.org/licenses/gpl-3.0.html</string>
     <string name="about_third_party_title">Fremdkomponenten</string>
-    <string name="about_reolink_aio">Das für das Gegensprechen verwendete Reolink-Baichuan-Protokoll (Anmeldung, Verschlüsselung, Sprechsitzung, Audio-Framing) ist aus reolink_aio von starkillerOG portiert (MIT-Lizenz):\nhttps://github.com/starkillerOG/reolink_aio\n\nDiese App steht in keiner Verbindung zu Reolink.</string>
+    <string name="about_reolink_aio">Das für das Gegensprechen verwendete Reolink-Baichuan-Protokoll (Anmeldung, Verschlüsselung, Sprechsitzung, Audio-Framing) ist aus reolink_aio von starkillerOG portiert (MIT-Lizenz):\nhttps://github.com/starkillerOG/reolink_aio\n\nLive-Bild, Standbild und Reolink-P2P (Verbindungsaufbau über Reolinks Server, UDP-Transport) sind aus neolink portiert (AGPL-3.0-or-later, Copyright die neolink-Mitwirkenden):\nhttps://github.com/QuantumEntangledAndy/neolink\n\nDiese App steht in keiner Verbindung zu Reolink.</string>
     <string name="about_libraries_title">Bibliotheken</string>
     <string name="about_libraries">Diese App verwendet folgende Bibliotheken unter der Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0):\n\n• AndroidX (core, appcompat, activity, lifecycle, core-telecom)\n• Jetpack Compose (UI, Foundation, Material 3)\n• Material Components for Android\n• AndroidX Media3\n• HiveMQ MQTT Client\n• UnifiedPush Android connector\n• kotlinx.coroutines\n• ZXing core</string>
     <string name="about_feather_icons">Das Telefonhörer-Symbol basiert auf Feather Icons (MIT-Lizenz):\nhttps://github.com/feathericons/feather</string>

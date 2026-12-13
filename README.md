@@ -3,7 +3,9 @@
 Native Android app for a Reolink PoE doorbell. When someone rings, the phone
 shows a full-screen incoming call with the live camera picture. You can talk
 to the visitor and open the door – directly from the phone, locally in your
-home network, with no vendor cloud in between.
+home network, with no vendor cloud in between. Away from home it reaches the
+camera through your own WireGuard VPN or, optionally, through Reolink's P2P
+service (section 5).
 
 ## 1. Features
 
@@ -14,7 +16,12 @@ home network, with no vendor cloud in between.
   the lock screen.
 - **Live video (and audio)** straight from the camera over RTSP, also on the
   main screen whenever you open the app. Pinch to zoom, optional aspect-ratio
-  preservation.
+  preservation. Optionally (experimental) over the camera's Baichuan port
+  instead of RTSP, with a smaller buffer and so a shorter delay.
+- **Reolink P2P** (optional, off by default): away from home without a VPN,
+  live picture, audio, talk and the ring snapshot go through Reolink's P2P
+  service, the same way the official Reolink app connects. The app picks the
+  route by itself: home network first, then VPN, then P2P.
 - **Two-way talk** to the visitor through the camera's speaker (Reolink
   Baichuan protocol, about 1 s latency, similar to the official Reolink app),
   with an adjustable software microphone gain.
@@ -80,6 +87,8 @@ home network, with no vendor cloud in between.
   example Mosquitto, which Home Assistant can publish to.
 - Optional, for the VPN feature: the **WireGuard app** with a tunnel to your
   home network.
+- Optional, for P2P: the camera must be online with Reolink's P2P service
+  enabled (it is by default, and the official Reolink app uses it).
 - Recommended on every phone: **turn off battery optimisation** for this app
   (Settings → Apps → Battery → Unrestricted). Some manufacturers (Samsung,
   Xiaomi and others) have additional battery managers; allow autostart and
@@ -284,7 +293,9 @@ The start screen shows the live picture of the camera and a **Talk** button
   it differs from `h264Preview_01_main` (for example `h264Preview_01_sub` for
   the substream with less bandwidth). Turn on **keep aspect ratio** if the
   picture looks stretched. The microphone gain raises the volume of your voice
-  at the doorbell.
+  at the doorbell. **Live picture over the Baichuan port instead of RTSP**
+  (experimental) uses a smaller buffer than RTSP; the ring snapshot then also
+  comes over Baichuan. The Baichuan port defaults to 9000.
 - **Doorbell** ("Klingel"): how long the phone rings (10–90 s), the ringtone
   and whether to ring in silent mode, and whether to save the camera picture
   of each ring in the ring log (on by default).
@@ -292,7 +303,8 @@ The start screen shows the live picture of the camera and a **Talk** button
   (section 4.2), the MQTT fallback (broker address, port, optional
   credentials, topic) and whether to be notified when another phone answers.
 - **More connections** ("Weitere Verbindungen"): the door opener webhook URL
-  from section 4.3 and the VPN (WireGuard) switch and tunnel name (below).
+  from section 4.3, the VPN (WireGuard) switch and tunnel name, and Reolink
+  P2P (both below).
 - **Ring log** ("Klingel-Protokoll"): the last 20 ring events with the camera
   picture of each ring, **Copy** (as text) and **Clear** (entries and
   pictures).
@@ -345,13 +357,55 @@ Notes:
   has to come up first (it waits at most 10 s, then the live picture reports a
   connection error).
 
+### Reolink P2P (optional)
+
+Without a VPN, the app can reach the camera through Reolink's P2P service. In
+*More connections*, card **Reolink P2P**:
+
+1. Turn on **Use Reolink P2P when the camera is not directly reachable**.
+2. The **camera UID** is read automatically the next time the phone is in the
+   home network (live picture, a ring or leaving the settings page). You can
+   also type it in; it is printed on the camera's label and shown in the
+   Reolink app.
+3. **Allow forwarding through Reolink servers** (on by default): if no direct
+   connection between phone and camera is possible, the data is relayed by a
+   Reolink server. On mobile networks this is almost always needed.
+
+How it behaves:
+
+- At home the camera is reached directly as before; P2P is only used when it
+  is not reachable. The app tries both in parallel and takes the first
+  connection that works. With the automatic VPN turned on, the WireGuard
+  tunnel is brought up first and P2P is only used if the camera is still not
+  reachable.
+- Over P2P the live picture runs over Baichuan (RTSP is not available there),
+  always as the substream (smaller picture, less data). The status line shows
+  the route: "Verbunden über Reolink-P2P (direkt)" or "(Reolink-Server)".
+- When the doorbell rings, the connection is set up already while it rings,
+  so the picture appears quickly after Accept. Setting up takes about 1 s.
+- If the connection drops (for example when switching between Wi-Fi and
+  mobile data), the app reconnects by itself.
+- "Silent when not reachable" does not apply while P2P is on, because the
+  camera is then reachable from anywhere.
+
+Privacy: the Reolink servers learn the camera UID, the phone's IP address and
+when you connect. With relay, the camera data passes through their servers;
+the Baichuan login uses a challenge (the password is never sent) and the data
+is AES-encrypted with a key derived from the password, but this is weaker than
+your own VPN. If that matters to you, leave P2P off and use WireGuard.
+
 ## 6. Known pitfalls
 
 - **Baichuan protocol details**: Reolink's Baichuan protocol is not officially
   documented. The implementation in `baichuan/` is a port of `reolink_aio`
   (MIT), which itself builds on `neolink` (AGPL-3.0); see
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). It may break with future
-  firmware updates.
+  firmware updates. The same applies to Reolink's P2P protocol (ported from
+  neolink).
+- **P2P does not connect**: the status line says whether the Reolink servers
+  were unreachable, the camera is not registered there (camera offline, P2P
+  disabled in the camera, or wrong UID) or the connection to the camera failed
+  (allow forwarding through Reolink servers).
 - **RTSP path varies by camera model**: `h264Preview_01_main` is the usual main
   stream path on Reolink cameras but can differ; it can be changed in the
   settings.
@@ -400,10 +454,17 @@ python3 -m unittest discover -s tools/homeassistant/tests   # AppDaemon app
 ```
 
 The unit tests cover the Baichuan protocol (encryption and ADPCM against
-reference values computed independently in Python, header parsing), settings
+reference values computed independently in Python, header parsing, media
+parsing and playback timing), the P2P layer (packet format against captures
+from neolink, the reliability layer, discovery against fake Reolink servers),
+settings
 export/import and migration, the call state (deduplication, timeout, ring
 during a call) and the catch-up logic of the live picture. They need no
 device. The AppDaemon tests need neither AppDaemon nor pytest.
+
+A few tests talk to a real camera (`BaichuanLiveTest`, `BaichuanP2pLiveTest`).
+They are skipped unless `~/.config/doorbell-intercom/camera-test.properties`
+exists with the camera's address and credentials.
 
 The push uses the UnifiedPush connector library
 (`org.unifiedpush.android:connector` from Maven Central). No Google Services
@@ -414,10 +475,20 @@ plugin or `google-services.json` is needed.
 - **Video (+ audio if the camera offers it in the RTSP stream)**: directly over
   RTSP from the camera (`DirectRtspClient.kt`, Google's official `media3`/ExoPlayer
   RTSP module – an open standard, no reverse engineering).
-- **Talk (speaking to the doorbell)**: a direct TCP client speaking Reolink's
-  proprietary Baichuan protocol (`baichuan/` package) – login, talk session,
-  IMA-ADPCM audio frames. Latency about 1 s, comparable to the official Reolink
-  app. Details and sources are in the comments of `baichuan/BaichuanTalkClient.kt`.
+- **Talk (speaking to the doorbell)**: Reolink's proprietary Baichuan protocol
+  (`baichuan/` package) – login, talk session, IMA-ADPCM audio frames. Latency
+  about 1 s, comparable to the official Reolink app. Details and sources are in
+  the comments of `baichuan/BaichuanTalkClient.kt`.
+- **Baichuan connection**: one shared, logged-in connection (`BcConnection`,
+  `BcConnectionPool`) serves live picture, talk and snapshot. `CameraConnector`
+  opens it over TCP (home network or VPN) and, if enabled, in parallel over
+  Reolink P2P (`baichuan/p2p/`: UDP packet format, a reliability layer with
+  acks and resends, and discovery via Reolink's register and relay servers).
+  Above the transport it is the same Baichuan protocol.
+- **Live picture over Baichuan** (`BaichuanLiveClient`): H.264 is decoded with
+  MediaCodec into the player's TextureView and paced by the camera timestamps;
+  AAC audio plays through an AudioTrack. Used when enabled in the settings or
+  when the camera is only reachable over P2P.
 - **Ring trigger**: started by Home Assistant. With internet the ring comes via
   ntfy/UnifiedPush (`DoorbellPushService.kt`) and MQTT is paused to save battery.
   In a Wi-Fi network without internet the app connects to the local MQTT broker
@@ -452,8 +523,12 @@ app/src/main/java/de/kleinabersmart/doorbellintercom/
   SlideToConfirmView.kt          "Slide to open the door" confirmation
   RingLogActivity.kt             Settings page with the ring log
   RingSnapshotStore.kt           Camera pictures of the ring log (no-backup storage) and the log entry format
-  LiveViewController.kt          Shared live picture: VPN first, then RTSP
+  LiveViewController.kt          Shared live picture: VPN first, then RTSP or Baichuan
+  LiveStream.kt                  Common interface of the two live picture clients
   DirectRtspClient.kt            Video directly over RTSP (ExoPlayer/media3)
+  BaichuanLiveClient.kt          Video over Baichuan (LAN or P2P), reconnects on its own
+  CameraSnapshot.kt              Ring snapshot over HTTP, Baichuan as fallback
+  CameraErrors.kt                User-facing texts for connection errors
   MqttClientWrapper.kt           MQTT client wrapper
   DoorbellPushService.kt         Push receiver (UnifiedPush)
   PushRegistrar.kt               Registers the endpoint with Home Assistant (AppDaemon)
@@ -461,10 +536,27 @@ app/src/main/java/de/kleinabersmart/doorbellintercom/
   BootReceiver.kt                Restarts the service after a reboot or an app update
   WindowInsetsExt.kt             Helpers for edge-to-edge insets
   baichuan/
-    BaichuanTalkClient.kt        Baichuan TCP client: login, talk session
+    BcConnection.kt              Logged-in connection, message routing by number and command
+    BcConnectionPool.kt          Shared connection; CameraConnector races LAN against P2P
+    BcTransport.kt               Byte stream below Baichuan (TCP)
+    BcWire.kt, BcXml.kt          Header format and XML bodies
+    BcMedia.kt                   BcMedia packet parser (video/audio frames)
+    BcPlayback.kt                NAL units, playout clock, ADTS header
+    BcVideoRenderer.kt           H.264 decoding (MediaCodec)
+    BcAudioPlayer.kt             AAC decoding and playback
+    BaichuanVideoStream.kt       Starts and stops the live stream
+    BaichuanSnapshot.kt          Still picture over Baichuan
+    CameraAccess.kt              Address, credentials, UID and P2P options
+    BaichuanTalkClient.kt        Talk session commands
     BaichuanTalkSession.kt       Connects microphone capture to the client
     BaichuanCrypto.kt            AES/XOR encryption of the protocol
     BaichuanAdpcm.kt             IMA-ADPCM encoder + BcMedia framing
+    p2p/
+      BcUdp.kt                   P2P packet format (discovery, ack, data)
+      BcUdpSession.kt            Reliability layer (acks, resends, heartbeat)
+      P2pDiscovery.kt            Finds the camera via Reolink's servers (direct or relay)
+      P2pXml.kt                  Discovery messages
+      UdpBcTransport.kt          BcTransport over P2P
 app/src/test/                    Unit tests (JUnit, Robolectric)
 tools/homeassistant/
   appdaemon/doorbell_push.py     AppDaemon app: device list, registration endpoint, push
@@ -478,7 +570,9 @@ This project is free software, licensed under the **GNU General Public License
 version 3** (GPLv3); see [LICENSE](LICENSE).
 
 It contains code ported from [reolink_aio](https://github.com/starkillerOG/reolink_aio)
-(MIT License) and uses third-party libraries under the Apache License 2.0
+(MIT License) and from [neolink](https://github.com/QuantumEntangledAndy/neolink)
+(AGPL-3.0-or-later; these files keep their license, section 13 of both
+licenses permits the combination) and uses third-party libraries under the Apache License 2.0
 (AndroidX, Material Components, media3, HiveMQ MQTT client, UnifiedPush
 connector, kotlinx.coroutines). Copyright notices and license texts are in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and in the app under

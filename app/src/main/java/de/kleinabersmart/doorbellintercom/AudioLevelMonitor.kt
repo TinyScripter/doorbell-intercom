@@ -9,17 +9,16 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.ShortBuffer
 
 /**
  * Reicht den Ton der Klingel unverändert durch und protokolliert, wann er laut
- * wird. Zusammen mit "Sprechen erkannt" im Log von BaichuanTalkSession lässt
- * sich so ablesen, wie lange das Echo der eigenen Stimme bis zurück ins Handy braucht.
+ * wird (siehe [LoudnessLog]). Für den RTSP-Player (ExoPlayer).
  */
 @OptIn(UnstableApi::class)
 class AudioLevelMonitor : BaseAudioProcessor() {
 
-    private var loud = false
-    private var lastLoudAt = 0L
+    private val log = LoudnessLog()
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
@@ -31,7 +30,21 @@ class AudioLevelMonitor : BaseAudioProcessor() {
     override fun queueInput(inputBuffer: ByteBuffer) {
         val size = inputBuffer.remaining()
         if (size == 0) return
-        val samples = inputBuffer.duplicate().order(ByteOrder.nativeOrder()).asShortBuffer()
+        log.onSamples(inputBuffer.duplicate().order(ByteOrder.nativeOrder()).asShortBuffer())
+        replaceOutputBuffer(size).put(inputBuffer).flip()
+    }
+}
+
+/**
+ * Protokolliert, wann der Ton der Klingel laut wird. Zusammen mit "Sprechen erkannt" im Log von
+ * BaichuanTalkSession lässt sich so ablesen, wie lange das Echo der eigenen Stimme bis zurück ins
+ * Handy braucht. Liest [onSamples] nur, verändert nichts.
+ */
+class LoudnessLog {
+    private var loud = false
+    private var lastLoudAt = 0L
+
+    fun onSamples(samples: ShortBuffer) {
         var peak = 0
         while (samples.hasRemaining()) peak = maxOf(peak, kotlin.math.abs(samples.get().toInt()))
 
@@ -42,13 +55,12 @@ class AudioLevelMonitor : BaseAudioProcessor() {
             loud = nowLoud
             Log.d(TAG, "Klingel-Ton laut: $loud (Spitze $peak)")
         }
-
-        replaceOutputBuffer(size).put(inputBuffer).flip()
     }
 
-    companion object {
-        private const val TAG = "AudioLevelMonitor"
-        private const val LOUD_PEAK_THRESHOLD = 1000
-        private const val LOUD_HANGOVER_MS = 400L
+    private companion object {
+        // Tag wie bisher, damit Log-Filter weiter passen.
+        const val TAG = "AudioLevelMonitor"
+        const val LOUD_PEAK_THRESHOLD = 1000
+        const val LOUD_HANGOVER_MS = 400L
     }
 }

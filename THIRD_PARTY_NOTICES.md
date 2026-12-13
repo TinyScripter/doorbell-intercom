@@ -17,6 +17,31 @@ reolink_aio in turn states that its Baichuan part is based on the work of
   (AGPL-3.0). The PR #165 description says its implementation is "based on
   reverse-engineering from the neolink project".
 
+The live stream, snapshot and connection parts are ported directly from
+neolink (Rust, AGPL-3.0-or-later, Copyright the neolink contributors):
+
+- `BcMedia.kt` – BcMedia packet format and parser
+  (`crates/core/src/bcmedia/model.rs`, `de.rs`)
+- `BaichuanVideoStream.kt` – preview start/stop, stream handles
+  (`crates/core/src/bc_protocol/stream.rs`)
+- `BaichuanSnapshot.kt` – snapshot command (`crates/core/src/bc_protocol/snap.rs`)
+- `BcConnection.kt`, `BcWire.kt`, `BcXml.kt` – header layout, routing by
+  message number, binary payloads and full AES encryption, keepalive and UID
+  query (`crates/core/src/bc/de.rs`, `codex.rs`, `model.rs`, `xml.rs`,
+  `crates/core/src/bc_protocol/keepalive.rs`, `uid.rs`)
+- `p2p/BcUdp.kt`, `p2p/P2pXml.kt` – Baichuan-over-UDP packet format, CRC,
+  discovery XML obfuscation and messages (`crates/core/src/bcudp/`)
+- `p2p/BcUdpSession.kt` – acknowledgements, retransmission and heartbeat
+  (`crates/core/src/bc_protocol/connection/udpsource.rs`)
+- `p2p/P2pDiscovery.kt` – Reolink P2P lookup, registration, map and relay
+  connection setup (`crates/core/src/bc_protocol/connection/discovery.rs`)
+- Test data in `app/src/test/resources/bcudp/` – sample packets
+  (`crates/core/src/bcudp/samples/`)
+
+These files remain under the AGPL-3.0-or-later. This app is licensed under the
+GPL-3.0; section 13 of both licenses permits combining the two. The complete
+source code of the app, including these files, is published with it.
+
 Reolink's Baichuan protocol is proprietary and not officially documented. This
 project is not affiliated with Reolink.
 

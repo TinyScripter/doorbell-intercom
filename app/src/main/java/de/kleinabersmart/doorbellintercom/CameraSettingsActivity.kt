@@ -42,6 +42,7 @@ class CameraSettingsActivity : SettingsSectionActivity() {
             user = config.cameraUsername,
             password = config.cameraPassword,
             rtspPath = config.cameraRtspPath,
+            baichuanVideo = config.baichuanVideo,
             keepAspectRatio = config.keepAspectRatio,
             micGainPercent = micGain,
             duckWhileTalking = config.duckWhileTalking,
@@ -57,6 +58,7 @@ class CameraSettingsActivity : SettingsSectionActivity() {
         config.cameraUsername = state.user.trim()
         config.cameraPassword = state.password
         config.cameraRtspPath = state.rtspPath.trim().trimStart('/')
+        config.baichuanVideo = state.baichuanVideo
         config.keepAspectRatio = state.keepAspectRatio
         config.micGainPercent = state.micGainPercent
         config.duckWhileTalking = state.duckWhileTalking

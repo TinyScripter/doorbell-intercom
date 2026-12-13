@@ -34,6 +34,7 @@ Thumbs.db
 app/release/
 app/debug/
 app/play/
+app/free/
 output-metadata.json
 
 # Signing / Secrets
