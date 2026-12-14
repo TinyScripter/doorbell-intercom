@@ -68,6 +68,7 @@ fun PushSettingsScreen(
                 onValueChange = { onStateChange(state.copy(registrationUrl = it)) },
                 hint = stringResource(R.string.hint_registration_url),
                 type = SettingsFieldType.Uri,
+                error = SettingsValidation.urlError(state.registrationUrl)?.let { stringResource(it) },
                 onImeAction = { focusChain[1].requestFocus() },
                 modifier = Modifier
                     .focusRequester(focusChain[0])
@@ -120,6 +121,7 @@ fun PushSettingsScreen(
                 onValueChange = { onStateChange(state.copy(mqttHost = it)) },
                 hint = stringResource(R.string.hint_mqtt_host),
                 type = SettingsFieldType.Uri,
+                error = SettingsValidation.hostError(state.mqttHost)?.let { stringResource(it) },
                 onImeAction = { focusChain[3].requestFocus() },
                 modifier = Modifier
                     .focusRequester(focusChain[2])
@@ -130,6 +132,7 @@ fun PushSettingsScreen(
                 onValueChange = { onStateChange(state.copy(mqttPort = it)) },
                 hint = stringResource(R.string.hint_mqtt_port),
                 type = SettingsFieldType.Number,
+                error = SettingsValidation.portError(state.mqttPort)?.let { stringResource(it) },
                 onImeAction = { focusChain[4].requestFocus() },
                 modifier = Modifier
                     .focusRequester(focusChain[3])

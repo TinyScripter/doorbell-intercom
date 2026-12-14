@@ -5,9 +5,11 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.Composable
+import de.kleinabersmart.doorbellintercom.ui.settings.SetupWizardFrame
 import de.kleinabersmart.doorbellintercom.ui.theme.DoorbellTheme
 
 /**
@@ -15,6 +17,9 @@ import de.kleinabersmart.doorbellintercom.ui.theme.DoorbellTheme
  * Toast-Anzeige. Die Oberfläche kommt aus Compose ([createContent]); Leiste mit Zurück-Pfeil und
  * Scrollbereich liefert jede Seite über SettingsScaffold, der Pfeil ruft finish() wie die
  * Zurück-Geste (und liefert so auch das Ergebnis).
+ *
+ * Als Seite des Einrichtungsassistenten (SetupWizard.EXTRA_STEP im Intent) kommt unten dessen
+ * Leiste dazu; "Zurück" schließt die Seite wie der Pfeil, "Weiter" öffnet die nächste.
  */
 abstract class SettingsBaseActivity : AppCompatActivity() {
 
@@ -32,13 +37,72 @@ abstract class SettingsBaseActivity : AppCompatActivity() {
      */
     protected abstract fun createContent(): @Composable () -> Unit
 
+    /** Position im Einrichtungsassistenten, -1 außerhalb davon. */
+    private val wizardStep: Int
+        get() = intent.getIntExtra(SetupWizard.EXTRA_STEP, -1)
+
+    /** Mit "Fertig" beendet: die Seite meldet [SetupWizard.RESULT_FINISHED] an die vorige. */
+    private var wizardFinished = false
+
+    /** Verhindert, dass ein schneller Doppeltipp auf "Weiter" die nächste Seite zweimal öffnet. */
+    private var nextStepOpen = false
+
+    private val nextStepLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            nextStepOpen = false
+            if (result.resultCode == SetupWizard.RESULT_FINISHED) finishWizard()
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Fenstertitel weiterhin setzen: TalkBack sagt ihn beim Öffnen der Seite an.
         setTitle(titleRes)
         config = AppConfig(this)
+        nextStepOpen = savedInstanceState?.getBoolean(STATE_NEXT_STEP_OPEN) ?: false
         val content = createContent()
-        setContent { DoorbellTheme { content() } }
+        val step = wizardStep
+        setContent {
+            DoorbellTheme {
+                if (step < 0) {
+                    content()
+                } else {
+                    SetupWizardFrame(
+                        step = step,
+                        stepCount = SetupWizard.stepCount,
+                        onBack = ::finish,
+                        onNext = ::openNextWizardStep,
+                        content = content,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun openNextWizardStep() {
+        val next = wizardStep + 1
+        if (next >= SetupWizard.stepCount) {
+            finishWizard()
+            return
+        }
+        if (nextStepOpen) return
+        nextStepOpen = true
+        nextStepLauncher.launch(SetupWizard.intent(this, next))
+    }
+
+    private fun finishWizard() {
+        wizardFinished = true
+        finish()
+    }
+
+    /** Nach dem Ergebnis der Unterseiten (SettingsSectionActivity), damit "Fertig" es überschreibt. */
+    override fun finish() {
+        if (wizardFinished) setResult(SetupWizard.RESULT_FINISHED)
+        super.finish()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_NEXT_STEP_OPEN, nextStepOpen)
     }
 
     /**
@@ -56,5 +120,6 @@ abstract class SettingsBaseActivity : AppCompatActivity() {
 
     private companion object {
         const val TOAST_DURATION_MS = 3000L
+        const val STATE_NEXT_STEP_OPEN = "wizard_next_step_open"
     }
 }

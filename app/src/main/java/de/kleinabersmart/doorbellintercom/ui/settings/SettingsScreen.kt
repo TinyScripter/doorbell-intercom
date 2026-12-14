@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import de.kleinabersmart.doorbellintercom.R
 import de.kleinabersmart.doorbellintercom.ui.theme.DoorbellTheme
+import de.kleinabersmart.doorbellintercom.ui.theme.LargeScreenPreviews
 import de.kleinabersmart.doorbellintercom.ui.theme.pixelRoundedFontSize
 
 /**
@@ -258,6 +259,7 @@ private fun SettingsScreenPreview() {
 }
 
 @Preview(showBackground = true, widthDp = 411, heightDp = 923)
+@LargeScreenPreviews
 @Composable
 private fun SettingsScreenSystemCheckPreview() {
     SettingsScreenPreviewHost(SettingsUiState(issues = PreviewIssues))

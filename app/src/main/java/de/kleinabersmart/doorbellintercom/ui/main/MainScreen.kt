@@ -58,6 +58,7 @@ import de.kleinabersmart.doorbellintercom.ui.components.TalkButton
 import de.kleinabersmart.doorbellintercom.ui.components.TalkStatusText
 import de.kleinabersmart.doorbellintercom.ui.theme.DoorBrush
 import de.kleinabersmart.doorbellintercom.ui.theme.DoorbellTheme
+import de.kleinabersmart.doorbellintercom.ui.theme.LargeScreenPreviews
 import de.kleinabersmart.doorbellintercom.ui.theme.RippleOnLight
 import de.kleinabersmart.doorbellintercom.ui.theme.onVideoTextStyle
 import de.kleinabersmart.doorbellintercom.ui.theme.pixelRoundedFontSize
@@ -154,7 +155,9 @@ fun MainScreen(
                     titleContentColor = onVideo,
                     actionIconContentColor = onVideo,
                 ),
-                windowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top),
+                // Seitlich für Querformat auf großen Bildschirmen (Kamera-Aussparung, Navigationsleiste).
+                windowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                 modifier = Modifier.testTag(MainTestTags.TOOLBAR),
             )
             Text(
@@ -173,7 +176,10 @@ fun MainScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Bottom)),
+                .windowInsetsPadding(
+                    WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                ),
         ) {
             TalkStatusText(state.talkStatusText, Modifier.testTag(MainTestTags.TALK_STATUS_TEXT))
             SlideToConfirm(
@@ -181,6 +187,7 @@ fun MainScreen(
                 onConfirmed = onDoorConfirmed,
                 onDismiss = onDoorDismiss,
                 modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
                     .padding(SlideToConfirmDefaults.OuterPadding)
                     .testTag(MainTestTags.DOOR_SLIDER),
             )
@@ -273,6 +280,7 @@ private fun MainIdlePreview() {
 }
 
 @Preview(showBackground = true, widthDp = 411, heightDp = 923)
+@LargeScreenPreviews
 @Composable
 private fun MainTalkingSliderPreview() {
     MainPreview(

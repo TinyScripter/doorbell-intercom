@@ -1,15 +1,11 @@
 package de.kleinabersmart.doorbellintercom
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.kleinabersmart.doorbellintercom.ui.components.VideoLayer
 import de.kleinabersmart.doorbellintercom.ui.components.inflateLivePlayerView
@@ -39,6 +35,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var liveView: LiveViewController
     private lateinit var intercom: IntercomControls
     private var openingSettings = false
+
+    // Läuft das Live-Bild schon, passiert nichts; sonst startet es jetzt mit Mikrofon.
+    private val permissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { liveView.start() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,7 +79,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        requestRuntimePermissions()
+        // Beim ersten Start führt der Einrichtungsassistent durch die Einstellungen und fragt auf
+        // seiner letzten Seite selbst nach den Berechtigungen; zwei Abfragen gleichzeitig wären verwirrend.
+        if (savedInstanceState != null || !SetupWizard.startOnFirstRun(this)) {
+            requestRuntimePermissions()
+        }
         // Hintergrunddienst für den MQTT-Fallback, sofern in den Einstellungen aktiv.
         DoorbellForegroundService.startOrStop(this)
         // Beim Push-Verteiler anmelden und den Endpunkt an Home Assistant melden (falls Registrierungs-URL konfiguriert).
@@ -144,32 +148,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestRuntimePermissions() {
-        val needed = mutableListOf(Manifest.permission.RECORD_AUDIO)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            needed.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        // Nach einem Einstellungs-Import (z. B. in eine neu installierte Variante) ist Auto-VPN
-        // schon an, die Berechtigung aber nie erfragt worden – ohne sie bleibt der Tunnel still aus.
-        if (WireGuardTunnel.isAutoVpnConfigured(AppConfig(this))) {
-            needed.add(WireGuardTunnel.PERMISSION_CONTROL_TUNNELS)
-        }
-        val missing = needed.filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-        }
-        if (missing.isNotEmpty()) {
-            ActivityCompat.requestPermissions(this, missing.toTypedArray(), 200)
-        }
-    }
-
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray
-    ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 200) {
-            // Läuft das Live-Bild schon, passiert nichts.
-            liveView.start()
-        }
+        val missing = RuntimePermissions.missing(this)
+        if (missing.isNotEmpty()) permissionLauncher.launch(missing)
     }
 }

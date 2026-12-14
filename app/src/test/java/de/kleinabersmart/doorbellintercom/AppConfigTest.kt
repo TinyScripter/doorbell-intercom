@@ -1,5 +1,6 @@
 package de.kleinabersmart.doorbellintercom
 
+import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
@@ -16,7 +17,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 
 @RunWith(RobolectricTestRunner::class)
 class AppConfigTest {
@@ -55,6 +58,38 @@ class AppConfigTest {
         for (deviceKey in listOf("device_name", "push_endpoint", "ring_log", "ringtone_uri")) {
             assertFalse(deviceKey, settings.has(deviceKey))
         }
+    }
+
+    @Test
+    fun setupWizardShown_onlyOnFreshInstall_notExported_notAChange() {
+        assertFalse("Frisch installiert", config.setupWizardShown)
+        val before = config.snapshot()
+
+        config.setupWizardShown = true
+
+        assertTrue(config.setupWizardShown)
+        assertEquals("Kein Änderungs-Toast der Einstellungsseiten", before, config.snapshot())
+        assertFalse(JSONObject(config.exportToJson()).getJSONObject("settings").has("setup_wizard_shown"))
+    }
+
+    @Test
+    fun setupWizardShown_existingInstallWithCamera() {
+        config.cameraHost = "192.168.1.10"
+
+        assertTrue("Vor dem Assistenten eingerichtet", config.setupWizardShown)
+    }
+
+    @Test
+    fun setupWizard_startsOnlyOnFirstRun() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+
+        assertTrue(SetupWizard.startOnFirstRun(activity))
+        val started = shadowOf(activity).nextStartedActivity
+        assertEquals(SetupWizardActivity::class.java.name, started.component?.className)
+        assertEquals(0, started.getIntExtra(SetupWizard.EXTRA_STEP, -1))
+
+        assertFalse(SetupWizard.startOnFirstRun(activity))
+        assertNull(shadowOf(activity).nextStartedActivity)
     }
 
     @Test

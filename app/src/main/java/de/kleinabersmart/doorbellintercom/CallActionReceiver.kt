@@ -11,14 +11,14 @@ class CallActionReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
-            ACTION_DECLINE -> context.appContainer.callController.decline(CallController.SOURCE_NOTIFICATION)
+            ACTION_DECLINE -> context.appContainer.callController.decline(RingSource.NOTIFICATION)
             ACTION_OPEN_DOOR -> openDoor(context)
         }
     }
 
     private fun openDoor(context: Context) {
         val appContext = context.applicationContext
-        appContext.appContainer.callController.doorOpened(CallController.SOURCE_NOTIFICATION)
+        appContext.appContainer.callController.doorOpened(RingSource.NOTIFICATION)
         val url = AppConfig(appContext).doorOpenUrl
         if (url.isBlank()) return
         // Hält den Prozess am Leben, bis der Webhook geantwortet hat.

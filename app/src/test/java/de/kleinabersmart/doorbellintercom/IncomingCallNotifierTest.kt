@@ -36,7 +36,7 @@ class IncomingCallNotifierTest {
         val now = SystemClock.elapsedRealtime()
         IncomingCallNotifier.showRinging(
             context,
-            CallState.Ringing(seq = 1, id = "A", source = "Push", rangAt = System.currentTimeMillis(), endsAt = now + 30_000),
+            CallState.Ringing(seq = 1, id = "A", source = RingSource.PUSH, rangAt = System.currentTimeMillis(), endsAt = now + 30_000),
             picture
         )
         return manager.activeNotifications.single { it.id == CALL_NOTIFICATION }.notification

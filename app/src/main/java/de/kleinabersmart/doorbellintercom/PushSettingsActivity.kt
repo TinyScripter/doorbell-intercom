@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import de.kleinabersmart.doorbellintercom.ui.settings.PushSettingsScreen
 import de.kleinabersmart.doorbellintercom.ui.settings.PushSettingsUiState
+import de.kleinabersmart.doorbellintercom.ui.settings.SettingsValidation
 
 /**
  * Einstellungen: Push (UnifiedPush), MQTT-Fallback und Benachrichtigung bei Annahme durch ein anderes Telefon.
@@ -46,7 +47,7 @@ class PushSettingsActivity : SettingsSectionActivity() {
         // Leer lassen gilt als "Standardname": der Getter erzeugt dann wieder einen.
         config.deviceName = state.deviceName.trim()
         config.mqttHost = state.mqttHost.trim()
-        config.mqttPort = state.mqttPort.toIntOrNull() ?: 1883
+        config.mqttPort = SettingsValidation.parsePort(state.mqttPort, default = 1883, current = config.mqttPort)
         config.mqttUsername = state.mqttUser.trim()
         config.mqttPassword = state.mqttPassword
         config.mqttTopic = state.mqttTopic.trim()
@@ -88,7 +89,7 @@ class PushSettingsActivity : SettingsSectionActivity() {
         val url = uiState.value.registrationUrl.trim()
         val device = uiState.value.deviceName.trim()
         if (!checkRegistrationFields(url, device)) return
-        PushRegistrar.unregister(url, device) { result ->
+        PushRegistrar.unregister(this, url, device) { result ->
             runOnUiThread {
                 showToast(if (result.success) {
                     getString(R.string.status_device_unregistered)

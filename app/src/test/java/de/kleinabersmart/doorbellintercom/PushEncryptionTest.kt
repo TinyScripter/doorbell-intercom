@@ -37,7 +37,7 @@ class PushEncryptionTest {
     fun tearDown() {
         server?.close()
         calls.hangUp()
-        calls.decline(CallController.SOURCE_SCREEN)
+        calls.decline(RingSource.CALL_SCREEN)
     }
 
     private fun receive(json: String, decrypted: Boolean) {
@@ -52,7 +52,7 @@ class PushEncryptionTest {
         receive("""{"type":"doorbell_ring","id":"A"}""", decrypted = false)
 
         assertEquals(CallState.Idle, calls.state.value)
-        assertTrue(config.ringLog.first().endsWith("Push  unverschlüsselt, verworfen"))
+        assertTrue(config.ringLog.first().endsWith("Push  " + context.getString(R.string.ring_log_push_unencrypted)))
     }
 
     @Test
@@ -124,6 +124,8 @@ class PushEncryptionTest {
         assertEquals("BCVxsr7N", body.getString("p256dh"))
         assertEquals("BTBZMqHH", body.getString("auth"))
         assertTrue(config.pushEncryptionConfirmed)
+        // SystemCheck: Home Assistant knows exactly this URL, device name and endpoint now.
+        assertEquals(config.currentPushRegistration(url, "Pixel"), config.confirmedPushRegistration)
     }
 
     @Test

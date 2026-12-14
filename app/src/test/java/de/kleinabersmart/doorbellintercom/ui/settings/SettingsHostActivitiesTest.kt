@@ -10,6 +10,9 @@ import android.os.Looper
 import android.provider.Settings
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.performTextReplacement
+import java.net.ServerSocket
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -25,6 +28,9 @@ import de.kleinabersmart.doorbellintercom.RingSnapshotStore
 import de.kleinabersmart.doorbellintercom.RingingSettingsActivity
 import de.kleinabersmart.doorbellintercom.SettingsActivity
 import de.kleinabersmart.doorbellintercom.SettingsScreenshotTest
+import de.kleinabersmart.doorbellintercom.SetupCheckActivity
+import de.kleinabersmart.doorbellintercom.SetupWizard
+import de.kleinabersmart.doorbellintercom.SetupWizardActivity
 import de.kleinabersmart.doorbellintercom.ui.settings.SettingsTestTags as Tags
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -75,6 +81,9 @@ class SettingsHostActivitiesTest {
     fun setUp() {
         // Blank registration URL: an import restarts PushRegistrar, which then does nothing.
         config.registrationUrl = ""
+        // MQTT as the way for rings: SystemCheck then only reports the system findings.
+        config.mqttFallbackEnabled = true
+        config.mqttHost = "192.168.178.10"
         config.cameraHost = "192.168.178.40"
         setSystemCheck(ok = true)
     }
@@ -105,7 +114,8 @@ class SettingsHostActivitiesTest {
             SettingsEntry.RingLog to RingLogActivity::class.java,
             SettingsEntry.About to AboutActivity::class.java,
         )
-        assertEquals(SettingsEntry.entries.toSet(), targets.keys)
+        // The setup assistant is started without a result, see setupWizardEntry_startsAssistant.
+        assertEquals(SettingsEntry.entries.toSet() - SettingsEntry.SetupWizard, targets.keys)
 
         for ((entry, target) in targets) {
             node(entry.testTag).performScrollTo().performClick()
@@ -125,6 +135,131 @@ class SettingsHostActivitiesTest {
 
         assertEquals(str(R.string.toast_settings_saved), ShadowToast.getTextOfLatestToast())
         assertEquals(1, ShadowToast.shownToastCount())
+    }
+
+    @Test
+    fun setupWizardEntry_startsAssistant() {
+        val activity = harness.launch(SettingsActivity::class.java).get()
+
+        node(SettingsEntry.SetupWizard.testTag).performScrollTo().performClick()
+
+        val started = shadowOf(activity).nextStartedActivity
+        assertEquals(SetupWizardActivity::class.java.name, started.component?.className)
+        assertEquals(0, started.getIntExtra(SetupWizard.EXTRA_STEP, -1))
+    }
+
+    // ---- Camera connection test ----------------------------------------------------------------
+
+    @Test
+    fun cameraConnectionTest_withoutHost_asksForIt() {
+        harness.launch(CameraSettingsActivity::class.java)
+        node(Tags.FIELD_CAMERA_HOST).performTextReplacement("")
+
+        node(Tags.BTN_TEST_CONNECTION).performScrollTo().performClick()
+        harness.settle()
+
+        node(Tags.testResult(0)).assertTextEquals("✗", str(R.string.test_host_missing))
+        node(Tags.testResult(1)).assertDoesNotExist()
+    }
+
+    @Test
+    fun cameraConnectionTest_unreachableCamera_reportsEachStep() {
+        val closedPort = ServerSocket(0).use { it.localPort }
+        harness.launch(CameraSettingsActivity::class.java)
+        node(Tags.FIELD_CAMERA_HOST).performTextReplacement("127.0.0.1")
+        node(Tags.FIELD_CAMERA_BC_PORT).performTextReplacement(closedPort.toString())
+
+        node(Tags.BTN_TEST_CONNECTION).performScrollTo().performClick()
+        composeTestRule.waitUntil(timeoutMillis = 20_000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            composeTestRule.onAllNodes(hasTestTag(Tags.testResult(0))).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // "✗" and the message without the system's error text after the colon.
+        val expectedStart = "✗" + str(R.string.test_login_unreachable, "127.0.0.1", closedPort, "").substringBefore(':')
+        val login = node(Tags.testResult(0)).text()
+        assertTrue(login, login.startsWith(expectedStart))
+        // Wrong port only: RTSP and HTTP snapshot are still tested (and fail without a camera).
+        node(Tags.testResult(2)).assertExists()
+        node(Tags.BTN_TEST_CONNECTION).assertTextEquals(str(R.string.btn_test_connection)).assertIsEnabled()
+        assertEquals("testing saves nothing", "192.168.178.40", config.cameraHost)
+    }
+
+    // ---- Setup assistant -----------------------------------------------------------------------
+
+    @Test
+    fun settingsPage_withoutWizardStep_hasNoWizardBar() {
+        harness.launch(CameraSettingsActivity::class.java)
+
+        node(Tags.WIZARD_BAR).assertDoesNotExist()
+    }
+
+    @Test
+    fun wizardPage_nextOpensFollowingStep_finishedResultClosesPage() {
+        val controller = harness.launch(CameraSettingsActivity::class.java, SetupWizard.intent(testApp, 1))
+        val activity = controller.get()
+
+        node(Tags.WIZARD_STEP).assertTextEquals(str(R.string.setup_step, 2, SetupWizard.stepCount))
+        node(Tags.WIZARD_BACK).assertTextEquals(str(R.string.btn_setup_back))
+        node(Tags.WIZARD_NEXT).assertTextEquals(str(R.string.btn_setup_next)).performClick()
+        harness.settle()
+
+        val request = shadowOf(activity).nextStartedActivityForResult
+        assertNotNull("Next opened nothing", request)
+        assertEquals(RingingSettingsActivity::class.java.name, request.intent.component?.className)
+        assertEquals(2, request.intent.getIntExtra(SetupWizard.EXTRA_STEP, -1))
+
+        // "Done" on the last page closes every page of the assistant.
+        shadowOf(activity).receiveResult(request.intent, SetupWizard.RESULT_FINISHED, null)
+        harness.settle()
+        assertTrue(activity.isFinishing)
+        assertEquals(SetupWizard.RESULT_FINISHED, shadowOf(activity).resultCode)
+    }
+
+    @Test
+    fun wizardPage_backClosesOnlyThisPage() {
+        val activity = harness.launch(RingingSettingsActivity::class.java, SetupWizard.intent(testApp, 2)).get()
+
+        node(Tags.WIZARD_BACK).performClick()
+        harness.settle()
+
+        assertTrue(activity.isFinishing)
+        assertTrue(shadowOf(activity).resultCode != SetupWizard.RESULT_FINISHED)
+        assertNull(shadowOf(activity).nextStartedActivityForResult)
+    }
+
+    @Test
+    fun wizardWelcome_offersSkip() {
+        val activity = harness.launch(SetupWizardActivity::class.java, SetupWizard.intent(testApp, 0)).get()
+
+        node(Tags.WIZARD_STEP).assertTextEquals(str(R.string.setup_step, 1, SetupWizard.stepCount))
+        node(Tags.WIZARD_BACK).assertTextEquals(str(R.string.btn_setup_skip)).performClick()
+        harness.settle()
+
+        assertTrue(activity.isFinishing)
+        assertNull(shadowOf(activity).nextStartedActivityForResult)
+    }
+
+    @Test
+    fun wizardLastPage_showsIssues_doneFinishesAssistant() {
+        setSystemCheck(ok = false)
+        val last = SetupWizard.stepCount - 1
+        val activity = harness.launch(SetupCheckActivity::class.java, SetupWizard.intent(testApp, last)).get()
+
+        // Microphone and notification permissions are requested when the page opens.
+        val permissionRequest = shadowOf(activity).nextStartedActivityForResult
+        assertEquals("android.content.pm.action.REQUEST_PERMISSIONS", permissionRequest.intent.action)
+
+        node(Tags.CHECK_TITLE).assertTextEquals(str(R.string.check_title))
+        node(Tags.checkIssue(0)).assertTextEquals(
+            str(R.string.check_notifications_off), str(R.string.check_notifications_off_summary)
+        )
+        node(Tags.WIZARD_NEXT).assertTextEquals(str(R.string.btn_setup_finish)).performClick()
+        harness.settle()
+
+        assertTrue(activity.isFinishing)
+        assertEquals(SetupWizard.RESULT_FINISHED, shadowOf(activity).resultCode)
+        assertNull(shadowOf(activity).nextStartedActivityForResult)
     }
 
     @Test
@@ -278,7 +413,8 @@ class SettingsHostActivitiesTest {
         node(Tags.BTN_COPY_RING_LOG).performClick()
 
         val clip = testApp.getSystemService(ClipboardManager::class.java).primaryClip!!
-        assertEquals("${ENTRIES[0]}\n${ENTRIES[1]}  (Bild)", clip.getItemAt(0).text.toString())
+        // The picture marker follows the device language (English here).
+        assertEquals("${ENTRIES[0]}\n${ENTRIES[1]}  (picture)", clip.getItemAt(0).text.toString())
     }
 
     @Test

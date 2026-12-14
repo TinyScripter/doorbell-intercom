@@ -315,6 +315,35 @@ class AppConfig(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_SAVE_RING_SNAPSHOTS, value).apply()
 
     /**
+     * Zuletzt von Home Assistant bestätigte Meldung (Registrierungs-URL, Gerätename und Endpunkt,
+     * siehe [currentPushRegistration]); leer, solange keine gelungen ist oder nach dem Abmelden.
+     * Gerätedaten: ein anderes Handy ist nicht gemeldet, nur weil es die Einstellungen übernimmt.
+     */
+    var confirmedPushRegistration: String
+        get() = devicePrefs.getString(KEY_CONFIRMED_PUSH_REGISTRATION, "") ?: ""
+        set(value) = devicePrefs.edit().putString(KEY_CONFIRMED_PUSH_REGISTRATION, value).apply()
+
+    /** Kennung der Meldung, die Home Assistant für die aktuellen Werte kennen muss (siehe SystemCheck). */
+    fun currentPushRegistration(
+        url: String = registrationUrl,
+        device: String = deviceName,
+        endpoint: String = pushEndpoint,
+    ): String = "$url\n$device\n$endpoint"
+
+    /** Diese Werte sind bei Home Assistant gemeldet (Push-Endpunkt vorhanden, Meldung bestätigt). */
+    val isPushRegistrationConfirmed: Boolean
+        get() = pushEndpoint.isNotBlank() && confirmedPushRegistration == currentPushRegistration()
+
+    /**
+     * Einrichtungsassistent (SetupWizard) wurde auf diesem Gerät schon automatisch gezeigt. Gerätedaten,
+     * nicht im Export: ein neues Handy bekommt ihn wieder. Installationen aus der Zeit vor dem
+     * Assistenten, in denen schon eine Kamera eingetragen ist, gelten als eingerichtet.
+     */
+    var setupWizardShown: Boolean
+        get() = devicePrefs.getBoolean(KEY_SETUP_WIZARD_SHOWN, false) || cameraHost.isNotBlank()
+        set(value) = devicePrefs.edit().putBoolean(KEY_SETUP_WIZARD_SHOWN, value).apply()
+
+    /**
      * Merkt sich die letzten Klingel-Ereignisse (Zeitpunkt, Weg, Ergebnis) dauerhaft,
      * damit sie sich auch nach einer Verzögerung noch nachvollziehen lassen – der
      * normale Logcat-Puffer rotiert bei viel Systemaktivität oft schon nach wenigen
@@ -499,6 +528,8 @@ class AppConfig(context: Context) {
         private const val KEY_SHOW_SYSTEM_CHECK_HINT = "show_system_check_hint"
         private const val KEY_SAVE_RING_SNAPSHOTS = "save_ring_snapshots"
         private const val KEY_DEVICE_NAME = "device_name"
+        private const val KEY_SETUP_WIZARD_SHOWN = "setup_wizard_shown"
+        private const val KEY_CONFIRMED_PUSH_REGISTRATION = "confirmed_push_registration"
         // Bis 1.0.2 eine Textzeile pro Eintrag, seitdem JSON (RingLogEntry); decode liest beides.
         private const val KEY_RING_LOG = "ring_log"
         private const val RING_LOG_MAX_ENTRIES = 20
@@ -512,7 +543,8 @@ class AppConfig(context: Context) {
 
         /** Gerätedaten, die sich ohne Zutun des Nutzers ändern (nicht in [snapshot]). */
         private val AUTOMATIC_DEVICE_KEYS = setOf(
-            KEY_RING_LOG, KEY_PUSH_ENDPOINT, KEY_PUSH_PUBLIC_KEY, KEY_PUSH_AUTH_SECRET, KEY_PUSH_ENCRYPTION_CONFIRMED
+            KEY_RING_LOG, KEY_PUSH_ENDPOINT, KEY_PUSH_PUBLIC_KEY, KEY_PUSH_AUTH_SECRET, KEY_PUSH_ENCRYPTION_CONFIRMED,
+            KEY_SETUP_WIZARD_SHOWN, KEY_CONFIRMED_PUSH_REGISTRATION,
         )
 
         private const val QR_PREFIX = "dbi1:"

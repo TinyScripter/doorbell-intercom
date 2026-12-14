@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
@@ -91,6 +92,12 @@ internal object SlideToConfirmDefaults {
 
     /** Abstand zu Bildschirmrand und Buttons (vorher Widget.DoorbellIntercom.DoorSlider). */
     val OuterPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 8.dp)
+
+    /**
+     * Höchstbreite der Leiste: auf Tablets und Foldables wäre der Weg über die volle Breite
+     * unnötig lang. Der Aufrufer zentriert sie (auf Handys bleibt sie randbreit).
+     */
+    val MaxWidth = 480.dp
 }
 
 /** Greift nur am Knopf (± [inset]); ein Tap auf die Leiste soll nichts auslösen. */
@@ -170,6 +177,7 @@ private fun SlideTrack(
 
     BoxWithConstraints(
         modifier = modifier
+            .widthIn(max = SlideToConfirmDefaults.MaxWidth)
             .fillMaxWidth()
             .height(SlideToConfirmDefaults.Height)
             .focusable()

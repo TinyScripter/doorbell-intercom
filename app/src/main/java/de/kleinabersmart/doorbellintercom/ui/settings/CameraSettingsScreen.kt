@@ -1,7 +1,12 @@
 package de.kleinabersmart.doorbellintercom.ui.settings
 
 import android.content.res.Configuration
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -12,6 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -36,6 +43,8 @@ data class CameraSettingsUiState(
     val duckWhileTalking: Boolean = false,
     val videoStartBufferMs: Int = VIDEO_START_BUFFER_RANGE.first,
     val videoRebufferMs: Int = VIDEO_REBUFFER_RANGE.first,
+    /** Nur Anzeige; wird nicht gespeichert. */
+    val connectionTest: ConnectionTestUiState = ConnectionTestUiState(),
 ) {
     companion object {
         // Bereiche und Schritte der früheren Slider (settings_camera.xml).
@@ -48,6 +57,17 @@ data class CameraSettingsUiState(
     }
 }
 
+/** Verbindungstest der Kamera-Seite: läuft gerade, und die Ergebnisse des letzten Tests. */
+@Immutable
+data class ConnectionTestUiState(
+    val running: Boolean = false,
+    val results: List<ConnectionTestResult> = emptyList(),
+)
+
+/** Eine Zeile des Testergebnisses (fertig formuliert, siehe CameraConnectionTest). */
+@Immutable
+data class ConnectionTestResult(val ok: Boolean, val message: String)
+
 /**
  * Einstellungen: Kamera (vorher settings_camera.xml): Adresse, Zugangsdaten und RTSP-Pfad,
  * Videoquelle (RTSP oder Baichuan), Seitenverhältnis, Mikrofon-Lautstärke und Video-Puffer. Zustandslos; jede Änderung geht als
@@ -55,11 +75,15 @@ data class CameraSettingsUiState(
  *
  * "Weiter" auf der Tastatur springt der Reihe nach durch die fünf Textfelder, "Fertig" im
  * letzten schließt die Tastatur (wie bisher bei den EditTexts).
+ *
+ * Darunter die Karte "Verbindung testen": [onTestConnection] prüft in der Activity die aktuellen
+ * Feldwerte, die Ergebnisse kommen über [CameraSettingsUiState.connectionTest] zurück.
  */
 @Composable
 fun CameraSettingsScreen(
     state: CameraSettingsUiState,
     onStateChange: (CameraSettingsUiState) -> Unit,
+    onTestConnection: () -> Unit,
     onNavigateUp: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -75,6 +99,7 @@ fun CameraSettingsScreen(
                 onValueChange = { onStateChange(state.copy(host = it)) },
                 hint = stringResource(R.string.hint_camera_host),
                 type = SettingsFieldType.Uri,
+                error = SettingsValidation.hostError(state.host)?.let { stringResource(it) },
                 onImeAction = { focusChain[1].requestFocus() },
                 modifier = Modifier
                     .focusRequester(focusChain[0])
@@ -85,6 +110,7 @@ fun CameraSettingsScreen(
                 onValueChange = { onStateChange(state.copy(bcPort = it)) },
                 hint = stringResource(R.string.hint_camera_bc_port),
                 type = SettingsFieldType.Number,
+                error = SettingsValidation.portError(state.bcPort)?.let { stringResource(it) },
                 onImeAction = { focusChain[2].requestFocus() },
                 modifier = Modifier
                     .focusRequester(focusChain[1])
@@ -169,6 +195,51 @@ fun CameraSettingsScreen(
                 sliderModifier = Modifier.testTag(SettingsTestTags.SLIDER_VIDEO_REBUFFER),
             )
         }
+        ConnectionTestCard(state = state.connectionTest, onTestConnection = onTestConnection)
+    }
+}
+
+/** Erklärung, Button und je Prüfung eine Zeile mit ✓ bzw. ✗. */
+@Composable
+private fun ConnectionTestCard(state: ConnectionTestUiState, onTestConnection: () -> Unit) {
+    SettingsCard {
+        SettingsSectionTitle(text = stringResource(R.string.btn_test_connection))
+        SettingsSummary(
+            text = stringResource(R.string.test_connection_summary),
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        SettingsOutlinedButton(
+            text = stringResource(if (state.running) R.string.btn_testing_connection else R.string.btn_test_connection),
+            onClick = onTestConnection,
+            enabled = !state.running,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(SettingsTestTags.BTN_TEST_CONNECTION),
+        )
+        state.results.forEachIndexed { index, result ->
+            val statusText = stringResource(if (result.ok) R.string.test_result_ok else R.string.test_result_failed)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp)
+                    .semantics(mergeDescendants = true) {}
+                    .testTag(SettingsTestTags.testResult(index)),
+            ) {
+                Text(
+                    text = if (result.ok) "✓" else "✗",
+                    color = if (result.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier
+                        .width(24.dp)
+                        .semantics { contentDescription = statusText },
+                )
+                Text(
+                    text = result.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
     }
 }
 
@@ -186,13 +257,19 @@ private val PreviewCameraState = CameraSettingsUiState(
     duckWhileTalking = true,
     videoStartBufferMs = 150,
     videoRebufferMs = 400,
+    connectionTest = ConnectionTestUiState(
+        results = listOf(
+            ConnectionTestResult(true, "Anmeldung an der Kamera erfolgreich (Port 9000)"),
+            ConnectionTestResult(false, "Den RTSP-Pfad „h264Preview_01_main“ gibt es auf der Kamera nicht"),
+        ),
+    ),
 )
 
 @Composable
 private fun CameraSettingsPreviewHost(initial: CameraSettingsUiState) {
     var state by remember { mutableStateOf(initial) }
     DoorbellTheme {
-        CameraSettingsScreen(state = state, onStateChange = { state = it }, onNavigateUp = {})
+        CameraSettingsScreen(state = state, onStateChange = { state = it }, onTestConnection = {}, onNavigateUp = {})
     }
 }
 

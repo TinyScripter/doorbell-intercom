@@ -197,6 +197,83 @@
     <string name="check_full_screen_off_summary">Without this permission the call screen does not appear on a locked display. Tap to allow it.</string>
     <string name="check_battery_optimized">Battery optimisation is on</string>
     <string name="check_battery_optimized_summary">The system may stop the app in the background and rings get lost. Tap, then set Battery to Unrestricted.</string>
+    <string name="check_no_ring_path">No way for rings to reach this phone</string>
+    <string name="check_no_ring_path_summary">Neither push nor MQTT is set up, so the phone never learns that someone rang. Tap to set it up.</string>
+    <string name="check_no_distributor">No push distributor installed</string>
+    <string name="check_no_distributor_summary">Push needs a distributor app such as ntfy. Tap to install it.</string>
+    <string name="check_push_not_registered">Not registered with Home Assistant</string>
+    <string name="check_push_not_registered_summary">Home Assistant does not know this phone yet and sends it no push. Tap, then “Register now”.</string>
+    <string name="check_wireguard_missing">WireGuard is not installed</string>
+    <string name="check_wireguard_missing_summary">The automatic VPN needs the WireGuard app. Tap to install it.</string>
+    <string name="check_wireguard_permission">WireGuard control not allowed</string>
+    <string name="check_wireguard_permission_summary">Without this permission the app cannot bring up the tunnel when the doorbell rings. Tap to allow it.</string>
     <string name="check_snackbar">Setup incomplete – ringing may not arrive</string>
     <string name="btn_check">Check</string>
+
+    <!-- Ring log entries: "<time>  <source>  <event>", written in the language set at the time of the event. -->
+    <!-- 24-hour clock, matching the timestamps in the Home Assistant/AppDaemon logs. -->
+    <string name="ring_log_time_format">dd MMM HH:mm:ss.SSS</string>
+    <string name="ring_source_mqtt" translatable="false">MQTT</string>
+    <string name="ring_source_push" translatable="false">Push</string>
+    <string name="ring_source_call_screen">Call screen</string>
+    <string name="ring_source_notification">Notification</string>
+    <string name="ring_source_system">System</string>
+    <string name="ring_log_call_shown">call shown</string>
+    <string name="ring_log_duplicate_id">ignored (duplicate, ID %1$s)</string>
+    <string name="ring_log_duplicate_window">ignored (duplicate, %1$d ms after the first arrival)</string>
+    <string name="ring_log_shown_during_call">only shown (call in progress)</string>
+    <string name="ring_log_silent_unreachable">silent notification only (camera not reachable)</string>
+    <string name="ring_log_push_unencrypted">unencrypted, discarded</string>
+    <string name="ring_log_missed">missed</string>
+    <string name="ring_log_accepted">accepted</string>
+    <string name="ring_log_held">on hold</string>
+    <string name="ring_log_resumed">resumed</string>
+    <string name="ring_log_declined">declined</string>
+    <string name="ring_log_door_opened">door opened</string>
+    <string name="ring_log_answered_elsewhere">answered by: %1$s</string>
+    <string name="ring_log_answered_elsewhere_ignored">answered by %1$s ignored (different ring)</string>
+    <string name="ring_log_unknown_device">unknown</string>
+    <string name="ring_log_copy_image_marker">(picture)</string>
+
+    <string name="error_port_range">Port must be between 1 and 65535</string>
+    <string name="error_host_invalid">Enter only the IP address or host name – without http://, port or path</string>
+    <string name="error_url_invalid">Enter a full address starting with http:// or https://</string>
+
+    <string name="btn_test_connection">Test connection</string>
+    <string name="btn_testing_connection">Testing…</string>
+    <string name="test_connection_summary">Checks login, video and snapshot with the values entered above, even before they are saved. Works in the home network or over VPN.</string>
+    <string name="test_result_ok">OK</string>
+    <string name="test_result_failed">Failed</string>
+    <string name="test_host_missing">Enter the camera\'s IP address first</string>
+    <string name="test_input_invalid">Address or port is invalid – see the note below the field</string>
+    <string name="test_login_ok">Logged in to the camera (port %1$d)</string>
+    <string name="test_login_auth_failed">The camera rejected the user name or password</string>
+    <string name="test_login_unreachable">Camera not reachable at %1$s, port %2$d: %3$s</string>
+    <string name="test_uid">Camera UID (for Reolink P2P): %1$s</string>
+    <string name="test_rtsp_ok">Video found over RTSP (%1$s)</string>
+    <string name="test_rtsp_not_found">The camera has no RTSP path “%1$s”</string>
+    <string name="test_rtsp_unauthorized">RTSP rejected the credentials</string>
+    <string name="test_rtsp_unreachable">RTSP port 554 not reachable – turn on RTSP in the camera</string>
+    <string name="test_rtsp_failed">RTSP test failed: %1$s</string>
+    <string name="test_snapshot_http_ok">Snapshot available over HTTP (picture in the ring log)</string>
+    <string name="test_snapshot_http_failed">No snapshot over HTTP – turn on HTTP in the camera, otherwise rings have no picture</string>
+    <string name="test_snapshot_bc_ok">Snapshot available over Baichuan</string>
+    <string name="test_snapshot_bc_failed">No snapshot over Baichuan: %1$s</string>
+
+    <string name="setup_wizard_title">Setup assistant</string>
+    <string name="setup_wizard_summary">Step by step through all settings</string>
+    <string name="setup_step">Step %1$d of %2$d</string>
+    <string name="btn_setup_back">Back</string>
+    <string name="btn_setup_skip">Skip</string>
+    <string name="btn_setup_next">Next</string>
+    <string name="btn_setup_finish">Done</string>
+    <string name="setup_welcome_title">Welcome</string>
+    <string name="setup_welcome_text">This assistant takes you through all settings step by step:\n\n• Camera: address and credentials of the doorbell\n• Ringing: ring duration and ringtone\n• Push: how a ring reaches this phone\n• More connections: door opener, VPN and access from away\n\nEach page is saved when you move on. Leave anything you don\'t need empty and tap Next.</string>
+    <string name="setup_welcome_import_title">Another phone already set up?</string>
+    <string name="setup_welcome_import">It\'s quicker to copy the settings: skip this assistant, show the QR code on the other phone under Settings › Backup and scan it here under Settings › Backup.</string>
+    <string name="setup_check_title">Finish</string>
+    <string name="setup_check_hint">Something is still missing for rings to arrive reliably. Tap an item to open the matching system setting.</string>
+    <string name="setup_done_title">All set</string>
+    <string name="setup_almost_done_title">Almost done</string>
+    <string name="setup_done_text">You can change every setting later under Settings. This assistant is also available there at any time.</string>
 </resources>

@@ -13,6 +13,12 @@ object SettingsTestTags {
     /** Scrollbarer Inhaltsbereich (vorher ScrollView + settingsContent). */
     const val CONTENT = "settings_content"
 
+    // Leiste des Einrichtungsassistenten (SetupWizardBar)
+    const val WIZARD_BAR = "wizard_bar"
+    const val WIZARD_BACK = "wizard_back"
+    const val WIZARD_STEP = "wizard_step"
+    const val WIZARD_NEXT = "wizard_next"
+
     // Hauptseite (settings_main.xml)
     const val CHECK_TITLE = "check_title"
     const val BTN_EXPORT = "btn_export"
@@ -36,6 +42,10 @@ object SettingsTestTags {
     const val FIELD_CAMERA_PASS = "field_camera_pass"
     const val FIELD_CAMERA_RTSP_PATH = "field_camera_rtsp_path"
     const val CHECK_BAICHUAN_VIDEO = "check_baichuan_video"
+    const val BTN_TEST_CONNECTION = "btn_test_connection"
+
+    /** Zeile [index] des Verbindungstests. */
+    fun testResult(index: Int) = "test_result_$index"
     const val SWITCH_P2P = "switch_p2p"
     const val FIELD_CAMERA_UID = "field_camera_uid"
     const val CHECK_P2P_RELAY = "check_p2p_relay"

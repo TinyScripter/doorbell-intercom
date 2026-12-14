@@ -3,6 +3,7 @@ package de.kleinabersmart.doorbellintercom
 import android.app.Activity
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.unifiedpush.android.connector.UnifiedPush
 import java.net.HttpURLConnection
@@ -81,8 +82,11 @@ object PushRegistrar {
         if (config.pushPublicKey.isNotBlank() && config.pushAuthSecret.isNotBlank()) {
             body.put("p256dh", config.pushPublicKey).put("auth", config.pushAuthSecret)
         }
-        post(url, body.toString()) { result ->
+        val registration = config.currentPushRegistration(url, device)
+        post(context, url, body.toString()) { result ->
             if (result.success) {
+                // Für SystemCheck: diese Werte kennt Home Assistant jetzt.
+                config.confirmedPushRegistration = registration
                 // Ältere AppDaemon-Versionen antworten ohne "encryption": dann unverschlüsselt.
                 val encrypted = runCatching { JSONObject(result.body).optBoolean("encryption") }.getOrDefault(false)
                 config.pushEncryptionConfirmed = encrypted
@@ -93,10 +97,13 @@ object PushRegistrar {
     }
 
     /** Entfernt dieses Gerät aus der Geräteliste in Home Assistant. */
-    fun unregister(url: String, device: String, onResult: ((Result) -> Unit)? = null) {
+    fun unregister(context: Context, url: String, device: String, onResult: ((Result) -> Unit)? = null) {
         if (url.isBlank()) return
         val body = JSONObject().put("device", device).put("action", "unregister").toString()
-        post(url, body, onResult)
+        post(context, url, body) { result ->
+            if (result.success) AppConfig(context).confirmedPushRegistration = ""
+            onResult?.invoke(result)
+        }
     }
 
     /**
@@ -110,11 +117,15 @@ object PushRegistrar {
         val body = JSONObject().put("device", config.deviceName).put("action", "answered")
             .apply { if (ringId != null) put("id", ringId) }
             .toString()
-        post(config.registrationUrl, body, null)
+        post(context, config.registrationUrl, body, null)
     }
 
-    private fun post(url: String, body: String, onResult: ((Result) -> Unit)?) {
-        Thread {
+    /**
+     * Im prozessweiten appScope (AppContainer): die Meldung soll auch ankommen, wenn der
+     * Bildschirm, der sie ausgelöst hat, gleich wieder schließt. [onResult] läuft dort (IO).
+     */
+    private fun post(context: Context, url: String, body: String, onResult: ((Result) -> Unit)?) {
+        context.applicationContext.appContainer.appScope.launch {
             val result = try {
                 val connection = URL(url).openConnection() as HttpURLConnection
                 try {
@@ -138,6 +149,6 @@ object PushRegistrar {
                 Result(-1, e.message ?: e.javaClass.simpleName)
             }
             onResult?.invoke(result)
-        }.start()
+        }
     }
 }

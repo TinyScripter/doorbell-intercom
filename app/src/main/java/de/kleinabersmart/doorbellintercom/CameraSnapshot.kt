@@ -30,7 +30,8 @@ object CameraSnapshot {
         val access = config.cameraAccess()
         if (!access.isConfigured) return null
         if (config.baichuanVideo || config.cameraHost.isBlank()) return fetchBaichuan(access)
-        return fetchHttp(config) ?: if (access.canUseP2p) fetchBaichuan(access) else null
+        return fetchHttp(config.cameraHost, config.cameraUsername, config.cameraPassword)
+            ?: if (access.canUseP2p) fetchBaichuan(access) else null
     }
 
     private fun fetchBaichuan(access: CameraAccess): Bitmap? = try {
@@ -42,17 +43,18 @@ object CameraSnapshot {
         null
     }
 
-    private fun fetchHttp(config: AppConfig): Bitmap? {
+    /** Über die Reolink-HTTP-API; auch für den Verbindungstest mit noch nicht gespeicherten Werten. */
+    fun fetchHttp(host: String, username: String, password: String): Bitmap? {
         val url = Uri.Builder()
             .scheme("http")
-            .encodedAuthority(config.cameraHost)
+            .encodedAuthority(host)
             .path("cgi-bin/api.cgi")
             .appendQueryParameter("cmd", "Snap")
             .appendQueryParameter("channel", "0")
             // Zufallswert gegen zwischengespeicherte Bilder
             .appendQueryParameter("rs", System.currentTimeMillis().toString())
-            .appendQueryParameter("user", config.cameraUsername)
-            .appendQueryParameter("password", config.cameraPassword)
+            .appendQueryParameter("user", username)
+            .appendQueryParameter("password", password)
             .build()
             .toString()
         return try {

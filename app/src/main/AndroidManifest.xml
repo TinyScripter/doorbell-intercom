@@ -18,6 +18,11 @@
     <!-- Steuert den WireGuard-Tunnel beim Klingeln (Berechtigung der WireGuard-App). -->
     <uses-permission android:name="com.wireguard.android.permission.CONTROL_TUNNELS" />
 
+    <!-- SystemCheck prüft, ob WireGuard installiert ist (Paket-Sichtbarkeit ab Android 11). -->
+    <queries>
+        <package android:name="com.wireguard.android" />
+    </queries>
+
     <application
         android:name=".DoorbellApp"
         android:allowBackup="true"
@@ -33,7 +38,11 @@
              System die feste Ausrichtung auf großen Bildschirmen (Tablets,
              Foldables). Damit ein Drehen dort nicht Video- und Sprechverbindung
              neu aufbaut, behandeln Haupt- und Klingelbildschirm diese
-             configChanges selbst, statt neu erzeugt zu werden. -->
+             configChanges selbst, statt neu erzeugt zu werden. Die Oberflächen
+             sind fürs Querformat vorbereitet (Einstellungen als Spalte in der
+             Mitte, begrenzter Tür-Slider, seitliche Insets; siehe
+             LargeScreenScreenshotTest); die Einstellungsseiten speichern beim
+             Neuerzeugen wie beim Verlassen (onPause). -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -77,6 +86,18 @@
             android:windowSoftInputMode="adjustResize"
             android:screenOrientation="portrait"
             android:parentActivityName=".SettingsActivity" />
+
+        <!-- Einrichtungsassistent (SetupWizard): erste und letzte Seite; dazwischen die
+             Unterseiten oben mit Leiste für Zurück/Weiter. -->
+        <activity
+            android:name=".SetupWizardActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+        <activity
+            android:name=".SetupCheckActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
         <activity
             android:name=".RingLogActivity"
             android:exported="false"

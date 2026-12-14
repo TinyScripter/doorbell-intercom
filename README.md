@@ -59,16 +59,32 @@ service (section 5).
   log entries or with **Clear**. Can be turned off in *Settings → Doorbell*.
 - **Automatic VPN** (optional): away from home, the app can bring up your
   WireGuard tunnel when the doorbell rings and take it down again afterwards.
-- **Settings export and import** as a JSON file (the file contains passwords
-  in plain text). The Android backup also restores the settings on a new
+- **Settings export and import** as a JSON file or by QR code from phone to
+  phone (both contain passwords in plain text). The Android backup also restores the settings on a new
   phone; device name, push registration and ringtone stay per device and are
   never exported or backed up, so two phones cannot overwrite each other in
   Home Assistant.
 - Starts its background service again after a reboot (once the phone has been
   unlocked for the first time) and after an app update.
-- **Setup check**: the start screen and the settings page point out missing
-  requirements (notifications, full-screen call screen, battery optimisation)
-  and open the matching system setting with one tap.
+- **Setup assistant**: on first start, a step-by-step assistant goes through
+  all settings (camera, doorbell, push, more connections) and ends with the
+  setup check. It can be started again at any time from the settings.
+- **Connection test**: *Settings → Camera → Test connection* checks the login,
+  the RTSP path (or the Baichuan picture) and the HTTP snapshot with the values
+  just entered, before they are saved, and shows the camera UID for P2P.
+- **Setup check**: the start screen, the settings page and the last page of the
+  setup assistant point out what is missing for rings to arrive: no way for
+  rings configured (neither push nor MQTT), no push distributor app, phone not
+  registered with Home Assistant, notifications, full-screen call screen,
+  battery optimisation, and for the automatic VPN the WireGuard app and its
+  permission. One tap opens the matching setting or app store page.
+- **Tablets and foldables**: phones stay in portrait. On large screens, where
+  Android 16 ignores the portrait lock, the app also works in landscape: the
+  settings stay a readable column in the middle, the door slider keeps a
+  comfortable length, and turning the device keeps video and talk running.
+- **Input checks**: addresses, ports and URLs are checked while you type; a
+  note below the field says what is wrong (for example `http://` in the camera
+  address or a port above 65535).
 
 ## 2. Requirements
 
@@ -211,7 +227,8 @@ example the old `"ring"`) still rings; the app then treats everything within
    ("Jetzt melden") does it immediately and shows the result in a short pop-up,
    including whether pushes are encrypted. Along with the endpoint the app sends
    its Web Push keys; once Home Assistant confirms encryption, the app ignores
-   unencrypted pushes (logged as "unverschlüsselt, verworfen" in the ring log).
+   unencrypted pushes (logged as "unencrypted, discarded" / "unverschlüsselt,
+   verworfen" in the ring log).
 
 `notify.mobile_app` does not replace this: it goes to the Home Assistant
 Companion app, not to this app.
@@ -281,8 +298,21 @@ and enter `http://<HA-IP>:8123/api/webhook/open_front_door` in the app.
 
 ## 5. Setting up the app
 
-The app's interface is currently in German. Button and field names below are
-translated, with the German label in brackets where it matters.
+The app is available in English and German and follows the phone's language,
+including the ring log: each entry is written in the language set when it was
+logged (older entries keep their language). Button and field names below are
+the English ones, with the German label in brackets where it matters.
+
+On first start, the **setup assistant** ("Einrichtungsassistent") opens and
+goes through the camera, doorbell, push and connection settings page by page
+(**Next** / **Back**, "Weiter" / "Zurück"). Each page is saved when you move
+on; leave anything you don't need empty. The last page asks for the microphone
+and notification permissions and lists what is still missing (setup check).
+If another phone is already set up, skip the assistant and copy the settings
+with the QR code instead (see Backup below). You can start the assistant again
+at any time: it is the first entry of the settings page. Existing
+installations that already have a camera address do not see it automatically
+after an update.
 
 The start screen shows the live picture of the camera and a **Talk** button
 ("Sprechen"). Tap the three dots in the top right corner for the settings
@@ -296,6 +326,10 @@ The start screen shows the live picture of the camera and a **Talk** button
   at the doorbell. **Live picture over the Baichuan port instead of RTSP**
   (experimental) uses a smaller buffer than RTSP; the ring snapshot then also
   comes over Baichuan. The Baichuan port defaults to 9000.
+  **Test connection** ("Verbindung testen", at the bottom) checks the
+  values entered above right away, in the home network or over VPN: login on
+  the Baichuan port (and the camera UID), the RTSP path, or with Baichuan video
+  a picture over Baichuan, and the HTTP snapshot used for the ring picture.
 - **Doorbell** ("Klingel"): how long the phone rings (10–90 s), the ringtone
   and whether to ring in silent mode, and whether to save the camera picture
   of each ring in the ring log (on by default).
@@ -312,12 +346,15 @@ The start screen shows the live picture of the camera and a **Talk** button
   third-party notices.
 
 The settings page also has **Backup** ("Sicherung") to export and import all
-settings as a file.
+settings as a file, or to show a QR code on one phone and scan it on another.
 
 There is no Save button: changes in a sub-page are saved when you leave it
-(arrow in the top left or back gesture), and a short message confirms it. Then
-grant the microphone and notification permissions when asked, and turn off
-battery optimisation for the app.
+(arrow in the top left or back gesture), and a short message confirms it.
+Invalid addresses, ports and URLs get a red note below the field; an invalid
+port is not saved (the previous one stays). Then grant the microphone and
+notification permissions when asked, and turn off battery optimisation for the
+app. Whatever is still missing appears at the top of the settings page under
+**Setup check** ("Einrichtung prüfen"); tap an entry to fix it.
 
 ### VPN over WireGuard (optional)
 
@@ -417,10 +454,9 @@ your own VPN. If that matters to you, leave P2P off and use WireGuard.
   previously active subscriber") when ntfy is not connected.
 - **"It did not ring"**: *Settings → Ring log* lists the last 20 ring events
   with time, path (push or MQTT) and outcome (shown, duplicate ignored, missed,
-  accepted, …). If a ring is missing there, it never reached the phone. The
-  entries are written in German. If an "Anruf angezeigt" entry has no
-  picture, the camera could not be reached over HTTP when it rang (or saving
-  pictures is turned off).
+  accepted, …). If a ring is missing there, it never reached the phone. If a
+  "call shown" ("Anruf angezeigt") entry has no picture, the camera could not
+  be reached over HTTP when it rang (or saving pictures is turned off).
 
 ## 7. Building from source
 
@@ -514,6 +550,10 @@ app/src/main/java/de/kleinabersmart/doorbellintercom/
   AppConfig.kt                   Settings (SharedPreferences)
   MainActivity.kt                Start screen: live picture + talk
   SettingsActivity.kt            Settings screen
+  SetupWizard.kt                 Setup assistant: order of the pages, first start
+  SetupWizardActivity.kt         First page of the setup assistant (SetupCheckActivity: last page)
+  SystemCheck.kt                 Setup check: what is missing for rings to arrive, and where to fix it
+  CameraConnectionTest.kt        "Test connection" on the camera page (RtspProbe.kt: RTSP DESCRIBE)
   DoorbellForegroundService.kt   Watches Wi-Fi, MQTT without internet, triggers the call screen
   DoorbellApp.kt                 Application with the small AppContainer (process-wide objects)
   CallController.kt              Call state (idle/ringing/active), dedup, timeout, missed ring

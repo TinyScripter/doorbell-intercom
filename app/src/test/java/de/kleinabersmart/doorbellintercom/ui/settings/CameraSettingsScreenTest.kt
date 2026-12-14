@@ -10,6 +10,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertRangeInfoEquals
@@ -49,6 +52,7 @@ class CameraSettingsScreenTest {
     private var state by mutableStateOf(INITIAL)
     private val changes = mutableListOf<CameraSettingsUiState>()
     private var navigateUpCount = 0
+    private var testConnectionCount = 0
 
     @Before
     fun setUp() {
@@ -61,6 +65,7 @@ class CameraSettingsScreenTest {
                             changes += it
                             state = it
                         },
+                        onTestConnection = { testConnectionCount++ },
                         onNavigateUp = { navigateUpCount++ },
                     )
                 }
@@ -171,6 +176,46 @@ class CameraSettingsScreenTest {
     }
 
     @Test
+    fun invalidHostAndPort_showErrorOnTheirField() {
+        node(Tags.FIELD_CAMERA_HOST).assert(hasNoError())
+        node(Tags.FIELD_CAMERA_BC_PORT).assert(hasNoError())
+
+        node(Tags.FIELD_CAMERA_HOST).performTextReplacement("http://192.168.178.40")
+        node(Tags.FIELD_CAMERA_BC_PORT).performTextReplacement("90000")
+
+        node(Tags.FIELD_CAMERA_HOST).assert(hasError(str(R.string.error_host_invalid)))
+        node(Tags.FIELD_CAMERA_BC_PORT).assert(hasError(str(R.string.error_port_range)))
+
+        node(Tags.FIELD_CAMERA_HOST).performTextReplacement("192.168.178.40")
+        node(Tags.FIELD_CAMERA_BC_PORT).performTextReplacement("")
+
+        node(Tags.FIELD_CAMERA_HOST).assert(hasNoError())
+        node(Tags.FIELD_CAMERA_BC_PORT).assert(hasNoError())
+    }
+
+    @Test
+    fun testConnection_reportsClick_showsRunningAndResults() {
+        node(Tags.BTN_TEST_CONNECTION).performScrollTo().assertTextEquals(str(R.string.btn_test_connection)).performClick()
+        assertEquals(1, testConnectionCount)
+        assertTrue("testing does not change settings", changes.isEmpty())
+
+        state = state.copy(connectionTest = ConnectionTestUiState(running = true))
+        node(Tags.BTN_TEST_CONNECTION).assertTextEquals(str(R.string.btn_testing_connection)).assertIsNotEnabled()
+
+        state = state.copy(
+            connectionTest = ConnectionTestUiState(
+                results = listOf(ConnectionTestResult(true, "Login OK"), ConnectionTestResult(false, "RTSP missing")),
+            ),
+        )
+        node(Tags.BTN_TEST_CONNECTION).assertIsEnabled()
+        node(Tags.testResult(0)).assertTextEquals("✓", "Login OK")
+            .assertContentDescriptionEquals(str(R.string.test_result_ok))
+        node(Tags.testResult(1)).assertTextEquals("✗", "RTSP missing")
+            .assertContentDescriptionEquals(str(R.string.test_result_failed))
+        node(Tags.testResult(2)).assertDoesNotExist()
+    }
+
+    @Test
     fun upButton_navigatesUpWithoutChangingState() {
         node(Tags.UP).performClick()
 
@@ -201,6 +246,10 @@ class CameraSettingsScreenTest {
     }
 
     private fun hasRole(role: Role) = SemanticsMatcher.expectValue(SemanticsProperties.Role, role)
+
+    private fun hasError(text: String) = SemanticsMatcher.expectValue(SemanticsProperties.Error, text)
+
+    private fun hasNoError() = SemanticsMatcher.keyNotDefined(SemanticsProperties.Error)
 
     private companion object {
         val INITIAL = CameraSettingsUiState(

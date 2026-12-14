@@ -170,7 +170,7 @@ class DoorbellForegroundService : Service() {
             password = config.mqttPassword,
             onMessage = { topic, payload ->
                 Log.i(TAG, "MQTT-Nachricht auf $topic empfangen: \"$payload\"")
-                appContainer.callController.onRing(CallController.ringIdFromPayload(payload), source = "MQTT")
+                appContainer.callController.onRing(CallController.ringIdFromPayload(payload), source = RingSource.MQTT)
             },
             onConnectionChanged = { connected ->
                 updateNotification(

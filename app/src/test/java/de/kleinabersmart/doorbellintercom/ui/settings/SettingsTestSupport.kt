@@ -2,6 +2,7 @@ package de.kleinabersmart.doorbellintercom.ui.settings
 
 import android.app.Activity
 import android.app.Application
+import android.content.Intent
 import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.annotation.StringRes
@@ -98,8 +99,8 @@ internal class SettingsActivityHarness(private val composeTestRule: ComposeTestR
 
     private val controllers = mutableListOf<ActivityController<out Activity>>()
 
-    fun <T : Activity> launch(type: Class<T>): ActivityController<T> {
-        val controller = Robolectric.buildActivity(type).setup()
+    fun <T : Activity> launch(type: Class<T>, intent: Intent? = null): ActivityController<T> {
+        val controller = Robolectric.buildActivity(type, intent).setup()
         controllers += controller
         settle()
         return controller

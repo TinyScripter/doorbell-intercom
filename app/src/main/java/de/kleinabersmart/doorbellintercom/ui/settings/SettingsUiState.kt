@@ -40,6 +40,7 @@ enum class SettingsEntry(
     @param:StringRes val summary: Int,
     val testTag: String,
 ) {
+    SetupWizard(R.string.setup_wizard_title, R.string.setup_wizard_summary, "entry_setup_wizard"),
     Camera(R.string.section_camera, R.string.section_camera_summary, "entry_camera"),
     Ringing(R.string.section_ringing, R.string.section_ringing_summary, "entry_ringing"),
     Push(R.string.section_push_settings, R.string.section_push_settings_summary, "entry_push"),

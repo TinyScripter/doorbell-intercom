@@ -4,6 +4,7 @@ import android.content.res.Configuration
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicTextField
@@ -23,6 +24,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -77,6 +81,9 @@ private const val HintAlpha = 0.38f
  * Feld (siehe [rememberFocusChain]), denn das Standard-"Weiter" landete in Compose auch auf
  * Schaltern oder Buttons. Ohne [onImeAction] gilt das Standardverhalten (bei "Fertig" Tastatur
  * schließen, wie beim EditText).
+ *
+ * Mit [error] (siehe SettingsValidation) wird der Unterstrich rot und der Text erscheint unter dem
+ * Feld; TalkBack liest ihn als Fehler des Felds vor. Ohne Fehler bleibt das Feld unverändert.
  */
 @Composable
 fun SettingsTextField(
@@ -87,13 +94,55 @@ fun SettingsTextField(
     type: SettingsFieldType = SettingsFieldType.Text,
     imeAction: ImeAction = ImeAction.Next,
     onImeAction: (() -> Unit)? = null,
+    error: String? = null,
+) {
+    if (error == null) {
+        SettingsTextFieldInput(value, onValueChange, hint, modifier, type, imeAction, onImeAction, error = null)
+        return
+    }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        SettingsTextFieldInput(
+            value = value,
+            onValueChange = onValueChange,
+            hint = hint,
+            modifier = modifier.semantics { error(error) },
+            type = type,
+            imeAction = imeAction,
+            onImeAction = onImeAction,
+            error = error,
+        )
+        Text(
+            text = error,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier
+                .padding(start = FieldHorizontalInset, end = FieldHorizontalInset, bottom = 4.dp)
+                .clearAndSetSemantics { },
+        )
+    }
+}
+
+@Composable
+private fun SettingsTextFieldInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    hint: String,
+    modifier: Modifier,
+    type: SettingsFieldType,
+    imeAction: ImeAction,
+    onImeAction: (() -> Unit)?,
+    error: String?,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
     val colors = MaterialTheme.colorScheme
     // Unterstrich wie der mit colorControlNormal (= textColorSecondary der Views) getönte
-    // Hintergrund, bei Fokus colorControlActivated.
-    val lineColor = if (focused) colors.secondary else viewTextColorSecondary()
+    // Hintergrund, bei Fokus colorControlActivated; bei einem Fehler in der Fehlerfarbe.
+    val lineColor = when {
+        error != null -> colors.error
+        focused -> colors.secondary
+        else -> viewTextColorSecondary()
+    }
     val lineThickness = if (focused) UnderlineThicknessFocused else UnderlineThickness
     // TextAppearance.AppCompat.Medium (18sp) in der primären Textfarbe der Views.
     val textStyle = textViewStyle(18.sp).copy(color = viewTextColorPrimary())
@@ -175,7 +224,7 @@ fun rememberFocusChain(size: Int): List<FocusRequester> = remember(size) { List(
 @Composable
 private fun SettingsTextFieldSample() {
     var host by remember { mutableStateOf("192.168.178.40") }
-    var port by remember { mutableStateOf("9000") }
+    var port by remember { mutableStateOf("90000") }
     var user by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("secret-password") }
     DoorbellTheme {
@@ -192,6 +241,7 @@ private fun SettingsTextFieldSample() {
                     onValueChange = { port = it },
                     hint = stringResource(R.string.hint_camera_bc_port),
                     type = SettingsFieldType.Number,
+                    error = SettingsValidation.portError(port)?.let { stringResource(it) },
                 )
                 SettingsTextField(
                     value = user,

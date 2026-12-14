@@ -33,7 +33,7 @@ object WireGuardTunnel {
     const val PERMISSION_CONTROL_TUNNELS = "com.wireguard.android.permission.CONTROL_TUNNELS"
 
     private const val TAG = "WireGuardTunnel"
-    private const val WIREGUARD_PACKAGE = "com.wireguard.android"
+    const val WIREGUARD_PACKAGE = "com.wireguard.android"
     private const val ACTION_TUNNEL_UP = "com.wireguard.android.action.SET_TUNNEL_UP"
     private const val ACTION_TUNNEL_DOWN = "com.wireguard.android.action.SET_TUNNEL_DOWN"
     private const val EXTRA_TUNNEL = "tunnel"

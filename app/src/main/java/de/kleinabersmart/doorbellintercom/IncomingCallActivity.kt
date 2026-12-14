@@ -88,7 +88,7 @@ class IncomingCallActivity : AppCompatActivity() {
                 IncomingCallScreen(
                     state = state,
                     onAccept = ::acceptCall,
-                    onDecline = { calls.decline(CallController.SOURCE_SCREEN) },
+                    onDecline = { calls.decline(RingSource.CALL_SCREEN) },
                     onDoorOpenAndHangUpClick = {
                         confirmDoor(
                             R.string.slide_to_open_and_hang_up,
@@ -241,7 +241,7 @@ class IncomingCallActivity : AppCompatActivity() {
             Toast.makeText(appContext, message, Toast.LENGTH_LONG).show()
         }
         // Gilt wie in der Benachrichtigung als angenommen: die anderen Handys hören auf zu klingeln.
-        calls.doorOpened(CallController.SOURCE_SCREEN)
+        calls.doorOpened(RingSource.CALL_SCREEN)
     }
 
     private fun acceptCall() = runUnlocked { calls.accept() }

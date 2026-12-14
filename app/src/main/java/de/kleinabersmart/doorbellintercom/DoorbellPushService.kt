@@ -48,7 +48,7 @@ class DoorbellPushService : PushService() {
         val calls = appContainer.callController
         val ringId = data.optStringOrNull("id")
         when (type) {
-            "doorbell_ring" -> calls.onRing(ringId, source = "Push")
+            "doorbell_ring" -> calls.onRing(ringId, source = RingSource.PUSH)
             // Ein anderes Handy hat angenommen.
             "doorbell_answered" -> calls.answeredElsewhere(ringId, data.optStringOrNull("answered_by"))
         }

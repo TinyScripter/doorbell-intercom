@@ -55,7 +55,8 @@ class RingLogActivity : SettingsBaseActivity() {
 
     private fun copyRingLog() {
         val text = uiState.value.entries.joinToString("\n") { item ->
-            if (item.image != null) "${item.text}  $COPY_IMAGE_MARKER" else item.text
+            // Hinweis, dass es zu dem Eintrag ein Bild gibt (in der aktuellen Sprache).
+            if (item.image != null) "${item.text}  ${getString(R.string.ring_log_copy_image_marker)}" else item.text
         }
         val clipboard = getSystemService(ClipboardManager::class.java)
         clipboard.setPrimaryClip(ClipData.newPlainText(getString(R.string.section_ring_log), text))
@@ -68,10 +69,5 @@ class RingLogActivity : SettingsBaseActivity() {
     private fun clearRingLog() {
         config.clearRingLog()
         uiState.value = RingLogUiState()
-    }
-
-    private companion object {
-        /** Hinweis im kopierten Text, dass es zu dem Eintrag ein Bild gibt (die Einträge sind deutsch). */
-        const val COPY_IMAGE_MARKER = "(Bild)"
     }
 }

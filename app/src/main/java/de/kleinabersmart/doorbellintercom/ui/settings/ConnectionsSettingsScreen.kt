@@ -61,6 +61,7 @@ fun ConnectionsSettingsScreen(
                 onValueChange = { onStateChange(state.copy(doorOpenUrl = it)) },
                 hint = stringResource(R.string.hint_door_open_url),
                 type = SettingsFieldType.Uri,
+                error = SettingsValidation.urlError(state.doorOpenUrl)?.let { stringResource(it) },
                 onImeAction = { focusChain[1].requestFocus() },
                 modifier = Modifier
                     .focusRequester(focusChain[0])

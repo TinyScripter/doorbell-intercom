@@ -9,16 +9,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import de.kleinabersmart.doorbellintercom.ui.settings.SettingsEntry
 import de.kleinabersmart.doorbellintercom.ui.settings.SettingsScreen
 import de.kleinabersmart.doorbellintercom.ui.settings.SettingsUiState
 import de.kleinabersmart.doorbellintercom.ui.settings.SystemCheckIssueUi
 import de.kleinabersmart.doorbellintercom.ui.settings.createQrBitmap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * Hauptseite der Einstellungen: Liste der Unterseiten (Kamera, Klingel, Push, weitere
+ * Hauptseite der Einstellungen: Einrichtungsassistent (SetupWizard), Liste der Unterseiten (Kamera, Klingel, Push, weitere
  * Verbindungen, Klingel-Protokoll, Über / Lizenzen) und die Sicherung. Gespeichert wird in den Unterseiten
  * beim Verlassen; kehrt eine mit Änderungen zurück, erscheint hier ein Toast.
  *
@@ -73,6 +77,8 @@ class SettingsActivity : SettingsBaseActivity() {
 
     private fun openEntry(entry: SettingsEntry) {
         val target = when (entry) {
+            // Ohne Ergebnis: der Assistent speichert Seite für Seite und endet wieder hier.
+            SettingsEntry.SetupWizard -> return SetupWizard.start(this)
             SettingsEntry.Camera -> CameraSettingsActivity::class.java
             SettingsEntry.Ringing -> RingingSettingsActivity::class.java
             SettingsEntry.Push -> PushSettingsActivity::class.java
@@ -142,34 +148,36 @@ class SettingsActivity : SettingsBaseActivity() {
     private fun exportSettings(uri: Uri) {
         val json = config.exportToJson()
         // Dateizugriff im Hintergrund: der gewählte Speicherort kann auch ein Cloud-Anbieter sein.
-        Thread {
-            val success = try {
-                val stream = contentResolver.openOutputStream(uri)
-                    ?: throw IllegalStateException("Kein Schreibzugriff auf $uri")
-                stream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
-                true
-            } catch (e: Exception) {
-                Log.w(TAG, "Einstellungen konnten nicht exportiert werden", e)
-                false
+        lifecycleScope.launch {
+            val success = withContext(Dispatchers.IO) {
+                try {
+                    val stream = contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("Kein Schreibzugriff auf $uri")
+                    stream.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                    true
+                } catch (e: Exception) {
+                    Log.w(TAG, "Einstellungen konnten nicht exportiert werden", e)
+                    false
+                }
             }
-            runOnUiThread {
-                showStatus(if (success) R.string.status_settings_exported else R.string.status_settings_export_failed)
-            }
-        }.start()
+            showStatus(if (success) R.string.status_settings_exported else R.string.status_settings_export_failed)
+        }
     }
 
     private fun importSettings(uri: Uri) {
-        Thread {
-            val json = try {
-                val stream = contentResolver.openInputStream(uri)
-                    ?: throw IllegalStateException("Kein Lesezugriff auf $uri")
-                stream.use { it.readBytes().toString(Charsets.UTF_8) }
-            } catch (e: Exception) {
-                Log.w(TAG, "Einstellungsdatei konnte nicht gelesen werden", e)
-                null
+        lifecycleScope.launch {
+            val json = withContext(Dispatchers.IO) {
+                try {
+                    val stream = contentResolver.openInputStream(uri)
+                        ?: throw IllegalStateException("Kein Lesezugriff auf $uri")
+                    stream.use { it.readBytes().toString(Charsets.UTF_8) }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Einstellungsdatei konnte nicht gelesen werden", e)
+                    null
+                }
             }
-            runOnUiThread { applyImportedSettings(json) }
-        }.start()
+            applyImportedSettings(json)
+        }
     }
 
     private fun applyImportedSettings(json: String?) {

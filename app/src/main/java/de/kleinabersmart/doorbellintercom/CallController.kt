@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.StringRes
 import de.kleinabersmart.doorbellintercom.baichuan.BcConnectionPool
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -21,6 +22,18 @@ import java.time.OffsetDateTime
 import java.util.Date
 import java.util.Locale
 import kotlin.time.Duration.Companion.milliseconds
+
+/**
+ * Woher ein Klingeln bzw. eine Aktion kam; [label] ist der Name im Klingel-Protokoll (in der
+ * Sprache des Geräts).
+ */
+enum class RingSource(@param:StringRes val label: Int) {
+    MQTT(R.string.ring_source_mqtt),
+    PUSH(R.string.ring_source_push),
+    CALL_SCREEN(R.string.ring_source_call_screen),
+    NOTIFICATION(R.string.ring_source_notification),
+    SYSTEM(R.string.ring_source_system),
+}
 
 /** Zustand des Klingelns auf diesem Gerät, siehe [CallController]. */
 sealed interface CallState {
@@ -41,7 +54,7 @@ sealed interface CallState {
     data class Ringing(
         override val seq: Int,
         val id: String?,
-        val source: String,
+        val source: RingSource,
         val rangAt: Long,
         val endsAt: Long,
         val systemCall: Boolean = false
@@ -73,6 +86,9 @@ sealed interface CallState {
  *
  * Die öffentlichen Methoden kommen von verschiedenen Threads (HiveMQ-Callbacks, Main-Thread)
  * und sind deshalb synchronisiert.
+ *
+ * Das Klingel-Protokoll entsteht in der Sprache, die beim jeweiligen Ereignis eingestellt ist
+ * (String-Ressourcen, siehe [log]); ältere Einträge bleiben, wie sie geschrieben wurden.
  */
 class CallController(private val context: Context, private val scope: CoroutineScope) {
 
@@ -105,7 +121,7 @@ class CallController(private val context: Context, private val scope: CoroutineS
     private var preview: Bitmap? = null
 
     @Synchronized
-    fun onRing(rawId: String?, source: String) {
+    fun onRing(rawId: String?, source: RingSource) {
         val id = rawId?.let(::normalizeRingId)
         val now = SystemClock.elapsedRealtime()
         val timestamp = currentTimestamp()
@@ -114,7 +130,10 @@ class CallController(private val context: Context, private val scope: CoroutineS
         if (id != null) remember(id)
         if (duplicate != null) {
             Log.i(TAG, "Klingeln über $source ignoriert ($duplicate)")
-            config.appendRingLogEntry("$timestamp  $source  ignoriert ($duplicate)")
+            when (duplicate) {
+                is Duplicate.SameId -> log(timestamp, source, R.string.ring_log_duplicate_id, duplicate.id)
+                is Duplicate.WithinWindow -> log(timestamp, source, R.string.ring_log_duplicate_window, duplicate.ageMs)
+            }
             return
         }
         lastRingAt = now
@@ -123,7 +142,7 @@ class CallController(private val context: Context, private val scope: CoroutineS
 
         val current = _state.value
         if (current is CallState.Active && visibleCallScreens > 0) {
-            config.appendRingLogEntry("$timestamp  $source  nur angezeigt (Gespräch läuft)")
+            log(timestamp, source, R.string.ring_log_shown_during_call)
             _state.value = current.copy(rangAgain = true)
             return
         }
@@ -137,7 +156,7 @@ class CallController(private val context: Context, private val scope: CoroutineS
                 if (WireGuardTunnel.isReachable(config.cameraHost)) {
                     startRinging(id, source, timestamp)
                 } else {
-                    config.appendRingLogEntry("$timestamp  $source  nur leise Benachrichtigung (Kamera nicht erreichbar)")
+                    log(timestamp, source, R.string.ring_log_silent_unreachable)
                     IncomingCallNotifier.showNotReachableNotice(context)
                 }
             }
@@ -151,19 +170,25 @@ class CallController(private val context: Context, private val scope: CoroutineS
      * DoorbellPushService): nicht klingeln, nur für die Fehlersuche festhalten.
      */
     fun onRejectedPush() {
-        AppConfig(context).appendRingLogEntry("${currentTimestamp()}  Push  unverschlüsselt, verworfen")
+        log(currentTimestamp(), RingSource.PUSH, R.string.ring_log_push_unencrypted)
+    }
+
+    /** Warum ein Klingeln als Duplikat gilt (fürs Protokoll). */
+    private sealed interface Duplicate {
+        data class SameId(val id: String) : Duplicate
+        data class WithinWindow(val ageMs: Long) : Duplicate
     }
 
     /** Grund, warum [id] als Duplikat gilt, oder null für ein neues Klingeln. */
-    private fun duplicateReason(id: String?, now: Long): String? {
-        if (id != null && id in seenIds) return "Duplikat, ID $id"
+    private fun duplicateReason(id: String?, now: Long): Duplicate? {
+        if (id != null && id in seenIds) return Duplicate.SameId(id)
         // Beide mit ID: verschiedene IDs sind zwei echte Klingeln, auch kurz nacheinander.
         if (id != null && lastRingId != null) return null
         val ageMs = now - lastRingAt
         if (lastRingAt != 0L && ageMs < DEDUP_WINDOW_MS) {
             // Kam der erste Weg ohne ID, gilt die ID ab jetzt für dieses Klingeln.
             if (lastRingId == null) lastRingId = id
-            return "Duplikat, $ageMs ms nach erstem Eintreffen"
+            return Duplicate.WithinWindow(ageMs)
         }
         return null
     }
@@ -175,12 +200,12 @@ class CallController(private val context: Context, private val scope: CoroutineS
     }
 
     @Synchronized
-    private fun startRinging(id: String?, source: String, timestamp: String) {
+    private fun startRinging(id: String?, source: RingSource, timestamp: String) {
         val config = AppConfig(context)
         val rangAt = System.currentTimeMillis()
         // Der Dateiname steht vorab fest; das Bild selbst kommt erst mit loadPreview.
         val image = if (config.saveRingSnapshots) RingSnapshotStore.fileNameFor(rangAt) else null
-        config.appendRingLogEntry("$timestamp  $source  Anruf angezeigt", image)
+        log(timestamp, source, R.string.ring_log_call_shown, image = image)
 
         val now = SystemClock.elapsedRealtime()
         val ringing = CallState.Ringing(
@@ -239,7 +264,7 @@ class CallController(private val context: Context, private val scope: CoroutineS
     private fun onTimeout(seq: Int) {
         val ringing = _state.value as? CallState.Ringing ?: return
         if (ringing.seq != seq) return
-        AppConfig(context).appendRingLogEntry("${currentTimestamp()}  ${ringing.source}  verpasst")
+        log(currentTimestamp(), ringing.source, R.string.ring_log_missed)
         val picture = preview
         end()
         IncomingCallNotifier.showMissed(context, ringing.rangAt, picture)
@@ -249,11 +274,11 @@ class CallController(private val context: Context, private val scope: CoroutineS
     @Synchronized
     fun accept(): Boolean {
         val ringing = _state.value as? CallState.Ringing ?: return false
-        return acceptRinging(ringing, SOURCE_SCREEN)
+        return acceptRinging(ringing, RingSource.CALL_SCREEN)
     }
 
-    private fun acceptRinging(ringing: CallState.Ringing, source: String): Boolean {
-        AppConfig(context).appendRingLogEntry("${currentTimestamp()}  $source  angenommen")
+    private fun acceptRinging(ringing: CallState.Ringing, source: RingSource): Boolean {
+        log(currentTimestamp(), source, R.string.ring_log_accepted)
         stopRingingEffects()
         _state.value = CallState.Active(ringing.seq, ringing.id, systemCall = ringing.systemCall)
         PushRegistrar.reportAnswered(context, ringing.id)
@@ -281,7 +306,7 @@ class CallController(private val context: Context, private val scope: CoroutineS
     fun acceptFromSystem(seq: Int): Boolean {
         val ringing = _state.value as? CallState.Ringing ?: return false
         if (ringing.seq != seq) return false
-        return acceptRinging(ringing, SOURCE_SYSTEM)
+        return acceptRinging(ringing, RingSource.SYSTEM)
     }
 
     /** Das System hat den Anruf [seq] beendet (z. B. Auflegen am Headset). */
@@ -289,7 +314,7 @@ class CallController(private val context: Context, private val scope: CoroutineS
     fun endFromSystem(seq: Int) {
         if (_state.value.seq != seq) return
         when (_state.value) {
-            is CallState.Ringing -> decline(SOURCE_SYSTEM)
+            is CallState.Ringing -> decline(RingSource.SYSTEM)
             is CallState.Active -> hangUp()
             CallState.Idle -> Unit
         }
@@ -314,17 +339,15 @@ class CallController(private val context: Context, private val scope: CoroutineS
     fun setHeld(seq: Int, held: Boolean) {
         val active = _state.value as? CallState.Active ?: return
         if (active.seq != seq || active.held == held) return
-        AppConfig(context).appendRingLogEntry(
-            "${currentTimestamp()}  $SOURCE_SYSTEM  ${if (held) "gehalten" else "fortgesetzt"}"
-        )
+        log(currentTimestamp(), RingSource.SYSTEM, if (held) R.string.ring_log_held else R.string.ring_log_resumed)
         _state.value = active.copy(held = held)
     }
 
     /** Ablehnen im Klingelbildschirm oder in der Benachrichtigung; betrifft nur dieses Gerät. */
     @Synchronized
-    fun decline(source: String) {
+    fun decline(source: RingSource) {
         if (_state.value !is CallState.Ringing) return
-        AppConfig(context).appendRingLogEntry("${currentTimestamp()}  $source  abgelehnt")
+        log(currentTimestamp(), source, R.string.ring_log_declined)
         end()
     }
 
@@ -343,7 +366,7 @@ class CallController(private val context: Context, private val scope: CoroutineS
     fun leave(seq: Int?) {
         if (seq == null || _state.value.seq != seq) return
         when (_state.value) {
-            is CallState.Ringing -> decline(SOURCE_SCREEN)
+            is CallState.Ringing -> decline(RingSource.CALL_SCREEN)
             is CallState.Active -> hangUp()
             CallState.Idle -> Unit
         }
@@ -354,9 +377,9 @@ class CallController(private val context: Context, private val scope: CoroutineS
      * angenommen, damit die anderen Handys aufhören zu klingeln. Den Webhook schickt der Aufrufer.
      */
     @Synchronized
-    fun doorOpened(source: String) {
+    fun doorOpened(source: RingSource) {
         val current = _state.value
-        AppConfig(context).appendRingLogEntry("${currentTimestamp()}  $source  Tür geöffnet")
+        log(currentTimestamp(), source, R.string.ring_log_door_opened)
         when (current) {
             is CallState.Ringing -> {
                 end()
@@ -373,13 +396,14 @@ class CallController(private val context: Context, private val scope: CoroutineS
         val id = rawId?.let(::normalizeRingId)
         val config = AppConfig(context)
         val timestamp = currentTimestamp()
+        val device = answeredBy ?: context.getString(R.string.ring_log_unknown_device)
         if (id != null && lastRingId != null && id != lastRingId) {
             // Verspätete Meldung zu einem früheren Klingeln: das aktuelle nicht beenden.
-            config.appendRingLogEntry("$timestamp  Push  angenommen von ${answeredBy ?: "unbekannt"} ignoriert (anderes Klingeln)")
+            log(timestamp, RingSource.PUSH, R.string.ring_log_answered_elsewhere_ignored, device)
             return
         }
         Log.i(TAG, "Anruf wurde auf einem anderen Gerät angenommen: $answeredBy")
-        config.appendRingLogEntry("$timestamp  Push  angenommen von: ${answeredBy ?: "unbekannt"}")
+        log(timestamp, RingSource.PUSH, R.string.ring_log_answered_elsewhere, device)
         if (_state.value is CallState.Ringing) end()
         if (config.notifyAnsweredElsewhere) IncomingCallNotifier.showAnsweredNotice(context, answeredBy)
     }
@@ -398,21 +422,35 @@ class CallController(private val context: Context, private val scope: CoroutineS
     }
 
     /**
+     * Ein Eintrag im Klingel-Protokoll: "<Zeit>  <Quelle>  <Ereignis>", Quelle und Ereignis in
+     * der aktuellen Sprache. [image]: Standbild zu diesem Eintrag (siehe RingSnapshotStore).
+     */
+    private fun log(
+        timestamp: String,
+        source: RingSource,
+        @StringRes event: Int,
+        vararg args: Any,
+        image: String? = null,
+    ) {
+        val text = "$timestamp  ${context.getString(source.label)}  ${context.getString(event, *args)}"
+        AppConfig(context).appendRingLogEntry(text, image)
+    }
+
+    /**
      * Uhrzeit im Klartext (statt nur SystemClock.elapsedRealtime) - so lassen sich
      * Einträge direkt mit Zeitstempeln aus Home-Assistant-/AppDaemon-Logs vergleichen.
-     * Mit Datum, da das Klingel-Protokoll (RingLogActivity) über mehrere Tage reicht.
+     * Mit Datum, da das Klingel-Protokoll (RingLogActivity) über mehrere Tage reicht;
+     * Format und Monatsnamen in der aktuellen Sprache, die Uhrzeit immer mit 24 Stunden.
      */
-    private fun currentTimestamp(): String =
-        SimpleDateFormat("dd.MM. HH:mm:ss.SSS", Locale.GERMANY).format(Date())
+    private fun currentTimestamp(): String {
+        val locale = context.resources.configuration.locales[0] ?: Locale.getDefault()
+        return SimpleDateFormat(context.getString(R.string.ring_log_time_format), locale).format(Date())
+    }
 
     companion object {
         private const val TAG = "CallController"
         private const val DEDUP_WINDOW_MS = 15_000L
         private const val MAX_SEEN_IDS = 20
-
-        const val SOURCE_SCREEN = "Klingelbildschirm"
-        const val SOURCE_NOTIFICATION = "Benachrichtigung"
-        const val SOURCE_SYSTEM = "System"
 
         /**
          * Ring-ID aus einer MQTT-Nachricht: JSON mit "id" (siehe README 4.1). Andere Payloads

@@ -120,8 +120,9 @@ class SettingsScreenshotTest {
     @Before
     fun setUp() {
         seedConfig()
-        // ConnectionsSettingsActivity would otherwise request it on create (auto VPN is on).
-        shadowOf(app).grantPermissions(WireGuardTunnel.PERMISSION_CONTROL_TUNNELS)
+        // Push distributor, registration and WireGuard ready, so only the system checks vary; this
+        // also grants the WireGuard permission ConnectionsSettingsActivity would otherwise request.
+        satisfyConfigChecks(app)
     }
 
     /**
@@ -475,9 +476,10 @@ class SettingsScreenshotTest {
             .assertContentDescriptionEquals(activity.getString(R.string.nav_up))
     }
 
-    /** The six navigation entries of the main settings page, in order (top to bottom). */
+    /** The seven navigation entries of the main settings page, in order (top to bottom). */
     private fun assertEntries(activity: Activity) {
         val expected = listOf(
+            Triple(SettingsEntry.SetupWizard.testTag, R.string.setup_wizard_title, R.string.setup_wizard_summary),
             Triple(SettingsEntry.Camera.testTag, R.string.section_camera, R.string.section_camera_summary),
             Triple(SettingsEntry.Ringing.testTag, R.string.section_ringing, R.string.section_ringing_summary),
             Triple(SettingsEntry.Push.testTag, R.string.section_push_settings, R.string.section_push_settings_summary),

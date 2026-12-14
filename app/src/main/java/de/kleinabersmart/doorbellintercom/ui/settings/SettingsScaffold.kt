@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -27,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -42,6 +44,12 @@ import de.kleinabersmart.doorbellintercom.ui.theme.pixelRoundedFontSize
 
 /** Innenabstand des Inhaltsbereichs (vorher android:padding von settingsContent). */
 private val ContentPadding = 16.dp
+
+/**
+ * Höchstbreite des Inhalts samt [ContentPadding]: auf Tablets und Foldables (ab Android 16 auch
+ * im Querformat) bleibt er eine gut lesbare Spalte in der Mitte. Handys liegen darunter.
+ */
+internal val SettingsMaxContentWidth = 640.dp
 
 /** Zusätzlicher Abstand des Titels zum Zurück-Pfeil (MaterialToolbar: 56dp Button + 4dp). */
 private val TitleStartOffset = 4.dp
@@ -60,6 +68,10 @@ private val TitleStartOffset = 4.dp
  * verkleinert adjustResize das Fenster wie bisher.
  *
  * Zurück-Pfeil und Zurück-Geste enden beide in [onNavigateUp] bzw. finish() der Activity.
+ *
+ * Große Bildschirme: der Inhalt ist höchstens [SettingsMaxContentWidth] breit und zentriert;
+ * gescrollt wird trotzdem über die ganze Breite. Seitliche Insets (Querformat) halten Leiste und
+ * Inhalt von Kamera-Aussparung und Navigationsleiste fern.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -105,20 +117,31 @@ fun SettingsScaffold(
                 titleContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 navigationIconContentColor = TopBarOnContainerIcon,
             ),
-            windowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top),
+            windowInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
             modifier = Modifier.testTag(SettingsTestTags.TOOLBAR),
         )
         Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .testTag(SettingsTestTags.CONTENT)
                 .imePadding()
                 .verticalScroll(scrollState)
-                .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Bottom))
-                .padding(ContentPadding),
-            content = content,
-        )
+                .windowInsetsPadding(
+                    WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                ),
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = SettingsMaxContentWidth)
+                    .fillMaxWidth()
+                    .padding(ContentPadding),
+                content = content,
+            )
+        }
     }
 }
 

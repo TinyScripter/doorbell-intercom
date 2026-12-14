@@ -38,6 +38,7 @@ import de.kleinabersmart.doorbellintercom.ui.components.TalkStatusText
 import de.kleinabersmart.doorbellintercom.ui.theme.AcceptBrush
 import de.kleinabersmart.doorbellintercom.ui.theme.DoorBrush
 import de.kleinabersmart.doorbellintercom.ui.theme.DoorbellTheme
+import de.kleinabersmart.doorbellintercom.ui.theme.LargeScreenPreviews
 import de.kleinabersmart.doorbellintercom.ui.theme.HangUpBrush
 import de.kleinabersmart.doorbellintercom.ui.theme.RippleOnDark
 import de.kleinabersmart.doorbellintercom.ui.theme.RippleOnLight
@@ -93,7 +94,8 @@ fun IncomingCallScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .windowInsetsPadding(
-                    WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top)
+                    WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
                 )
                 .padding(top = 32.dp)
                 .padding(horizontal = 16.dp)
@@ -104,7 +106,11 @@ fun IncomingCallScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Bottom)),
+                // Seitlich für Querformat auf großen Bildschirmen (Kamera-Aussparung, Navigationsleiste).
+                .windowInsetsPadding(
+                    WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                ),
         ) {
             TalkStatusText(state.talkStatusText, Modifier.testTag(IncomingCallTestTags.TALK_STATUS_TEXT))
             SlideToConfirm(
@@ -113,6 +119,7 @@ fun IncomingCallScreen(
                 onConfirmed = { onDoorConfirmed(state.doorAction) },
                 onDismiss = onDoorDismiss,
                 modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
                     .padding(SlideToConfirmDefaults.OuterPadding)
                     .testTag(IncomingCallTestTags.DOOR_SLIDER),
             )
@@ -235,6 +242,7 @@ private fun IncomingCallRingingSliderPreview() {
 }
 
 @Preview(showBackground = true, widthDp = 411, heightDp = 923)
+@LargeScreenPreviews
 @Composable
 private fun IncomingCallActiveTalkingPreview() {
     IncomingCallPreview(
