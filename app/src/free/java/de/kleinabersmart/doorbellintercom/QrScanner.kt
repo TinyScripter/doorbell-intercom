@@ -1,6 +1,7 @@
 package de.kleinabersmart.doorbellintercom
 
 import androidx.activity.ComponentActivity
+import com.google.zxing.client.android.Intents
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 
@@ -10,15 +11,24 @@ import com.journeyapps.barcodescanner.ScanOptions
  * Gegenstück der Variante "play" liegt in src/play (gleiche Schnittstelle).
  *
  * Muss während der Initialisierung der Activity erzeugt werden (wie ein ActivityResult-Launcher).
+ * Damit setOrientationLocked(false) greift, gibt src/free/AndroidManifest.xml der CaptureActivity
+ * "fullSensor" statt des festen Querformats der Bibliothek.
  */
 class QrScanner(
     activity: ComponentActivity,
     private val onResult: (String) -> Unit,
-    private val onError: () -> Unit
+    private val onError: () -> Unit,
+    private val onCameraPermissionMissing: () -> Unit = onError,
 ) {
     private val launcher = activity.registerForActivityResult(ScanContract()) { result ->
-        // contents ist null, wenn der Nutzer den Scan abbricht – kein Fehler.
-        result.contents?.let(onResult)
+        val contents = result.contents
+        when {
+            contents != null -> onResult(contents)
+            // Kamera-Berechtigung verweigert: statt des leeren Dialogs der Bibliothek eine eigene Meldung.
+            result.originalIntent?.getBooleanExtra(Intents.Scan.MISSING_CAMERA_PERMISSION, false) == true ->
+                onCameraPermissionMissing()
+            // Sonst hat der Nutzer den Scan abgebrochen – kein Fehler.
+        }
     }
 
     fun scan() {
@@ -27,9 +37,10 @@ class QrScanner(
             .setOrientationLocked(false)
             .setBeepEnabled(false)
             .setPrompt("")
+            .addExtra(Intents.Scan.SHOW_MISSING_CAMERA_PERMISSION_DIALOG, false)
         try {
             launcher.launch(options)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             onError()
         }
     }

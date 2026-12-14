@@ -29,6 +29,12 @@ class BaichuanAdpcmTest {
         assertEquals(BaichuanAdpcm.Encoder().encode(pcm, 4).map { it.toHex() }, (first + rest).map { it.toHex() })
     }
 
+    /** Blockgröße 0 ließe die Kodierschleife endlos laufen. */
+    @Test(expected = IllegalArgumentException::class)
+    fun encode_rejectsNonPositiveBlockSize() {
+        BaichuanAdpcm.Encoder().encode(ShortArray(10), 0)
+    }
+
     @Test
     fun encode_emptyInputGivesNoBlocks() {
         assertTrue(BaichuanAdpcm.Encoder().encode(ShortArray(0), 4).isEmpty())

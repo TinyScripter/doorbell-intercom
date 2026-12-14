@@ -83,7 +83,7 @@ internal sealed class BcUdp {
             return when (val magic = buf.int) {
                 MAGIC_DISCOVERY -> {
                     need(length, DISCOVERY_HEADER)
-                    val size = buf.int
+                    val size = buf.size()
                     buf.int // immer 1
                     val tid = buf.int
                     val checksum = buf.int
@@ -99,7 +99,7 @@ internal sealed class BcUdp {
                     val groupId = buf.int
                     val packetId = buf.int
                     val latency = buf.int
-                    val size = buf.int
+                    val size = buf.size()
                     need(length, ACK_HEADER + size)
                     Ack(connectionId, groupId, packetId, latency, ByteArray(size).also { buf.get(it) })
                 }
@@ -108,13 +108,21 @@ internal sealed class BcUdp {
                     val connectionId = buf.int
                     buf.int // immer 0
                     val packetId = buf.int
-                    val size = buf.int
+                    val size = buf.size()
                     need(length, DATA_HEADER + size)
                     Data(connectionId, packetId, ByteArray(size).also { buf.get(it) })
                 }
                 else -> throw IOException("BcUdp: unbekannte Magic %08x".format(magic))
             }
         }
+
+        /**
+         * Längenfeld des Pakets. Vorzeichenbehaftet gelesen: ein negativer Wert (fremdes oder
+         * manipuliertes Paket) käme sonst als NegativeArraySizeException durch, die die
+         * Empfangs-Threads nicht als IOException abfangen.
+         */
+        private fun ByteBuffer.size(): Int =
+            int.also { if (it < 0) throw IOException("BcUdp: ungültige Länge $it") }
 
         private fun need(length: Int, size: Int) {
             if (size < 0 || length < size) throw IOException("BcUdp: Paket unvollständig ($length < $size Bytes)")

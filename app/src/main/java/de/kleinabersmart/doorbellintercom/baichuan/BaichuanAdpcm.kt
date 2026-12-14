@@ -47,6 +47,8 @@ object BaichuanAdpcm {
          * Encoder-Zustand (predictor/stepIndex) wird über Blockgrenzen hinweg fortgeführt.
          */
         fun encode(pcm: ShortArray, samplesPerBlock: Int): List<ByteArray> {
+            // 0 oder negativ würde die Schleife unten nie verlassen.
+            require(samplesPerBlock > 0) { "samplesPerBlock muss positiv sein: $samplesPerBlock" }
             if (pcm.isEmpty()) return emptyList()
             val blocks = mutableListOf<ByteArray>()
 

@@ -44,12 +44,15 @@ object SetupWizard {
     /**
      * Startet den Assistenten, wenn er auf diesem Gerät noch nie gezeigt wurde. Er gilt schon mit
      * dem Start als gezeigt: wer ihn abbricht, will ihn nicht bei jedem App-Start wiedersehen.
+     *
+     * Mit [launch] startet der Aufrufer die erste Seite selbst, z. B. über einen ActivityResult-Launcher,
+     * um zu erfahren, wann der Assistent geschlossen ist und ob er mit "Fertig" endete ([RESULT_FINISHED]).
      */
-    fun startOnFirstRun(context: Context): Boolean {
+    fun startOnFirstRun(context: Context, launch: (Intent) -> Unit = context::startActivity): Boolean {
         val config = AppConfig(context)
         if (config.setupWizardShown) return false
         config.setupWizardShown = true
-        start(context)
+        launch(intent(context, 0))
         return true
     }
 }

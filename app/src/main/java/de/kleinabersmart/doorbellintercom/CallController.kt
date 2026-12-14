@@ -1,7 +1,9 @@
 package de.kleinabersmart.doorbellintercom
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.StringRes
@@ -18,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.text.SimpleDateFormat
+import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.Date
 import java.util.Locale
@@ -95,6 +98,13 @@ class CallController(private val context: Context, private val scope: CoroutineS
     private val _state = MutableStateFlow<CallState>(CallState.Idle)
     val state: StateFlow<CallState> = _state.asStateFlow()
 
+    init {
+        // Nach einem Prozess-Neustart gibt es weder Klingeln noch Gespräch; übrig gebliebene Meldungen
+        // dazu (Prozess beim Klingeln beendet) führten ins Leere – Annehmen und Ablehnen täten nichts.
+        IncomingCallNotifier.cancelRinging(context)
+        IncomingCallNotifier.cancelOngoing(context)
+    }
+
     /**
      * Wie viele Klingelbildschirme gerade zu sehen sind (onStart/onStop der IncomingCallActivity;
      * gezählt, weil das onStop einer schließenden Instanz nach dem onStart der neuen kommen kann).
@@ -117,15 +127,41 @@ class CallController(private val context: Context, private val scope: CoroutineS
     private var lastRingAt = 0L
     private var lastRingId: String? = null
     private val seenIds = ArrayDeque<String>()
+    /**
+     * IDs, die laut „doorbell_answered“ schon anderswo angenommen sind. Pushes können sich
+     * überholen: Kommt das Klingeln erst danach an, soll es nicht mehr läuten.
+     */
+    private val answeredIds = ArrayDeque<String>()
     private var timeoutJob: Job? = null
     private var preview: Bitmap? = null
 
+    /**
+     * Hält die CPU wach, solange es klingelt: delay() im Timeout und die Zeitgeber von DoorbellRinger
+     * stehen im Tiefschlaf still. Sonst käme das System-Timeout der Benachrichtigung zuerst und
+     * die Meldung „Verpasst“ fehlte.
+     */
+    private val ringWakeLock by lazy {
+        context.getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DoorbellIntercom:ring")
+            .apply { setReferenceCounted(false) }
+    }
+
+    /**
+     * [rejectStale]: nur für verschlüsselte Pushes – deren ID (Zeitstempel) ist nicht fälschbar,
+     * ein mitgeschnittener alter Push soll aber nicht später erneut klingeln (siehe [MAX_RING_AGE_MS]).
+     */
     @Synchronized
-    fun onRing(rawId: String?, source: RingSource) {
+    fun onRing(rawId: String?, source: RingSource, rejectStale: Boolean = false) {
         val id = rawId?.let(::normalizeRingId)
         val now = SystemClock.elapsedRealtime()
         val timestamp = currentTimestamp()
         val config = AppConfig(context)
+        val ageMs = if (rejectStale && id != null) ringAgeMs(id) else null
+        if (id != null && ageMs != null && ageMs > MAX_RING_AGE_MS) {
+            Log.w(TAG, "Klingeln über $source ignoriert: ID $id ist ${ageMs / 1000} s alt")
+            log(timestamp, source, R.string.ring_log_stale, ageMs / 1000, id)
+            return
+        }
         val duplicate = duplicateReason(id, now)
         if (id != null) remember(id)
         if (duplicate != null) {
@@ -138,6 +174,11 @@ class CallController(private val context: Context, private val scope: CoroutineS
         }
         lastRingAt = now
         lastRingId = id
+        if (id != null && id in answeredIds) {
+            Log.i(TAG, "Klingeln über $source ignoriert: ID $id wurde schon anderswo angenommen")
+            log(timestamp, source, R.string.ring_log_answered_before_ring, id)
+            return
+        }
         Log.i(TAG, "Klingeln über $source um $timestamp (ID ${id ?: "–"})")
 
         val current = _state.value
@@ -193,10 +234,10 @@ class CallController(private val context: Context, private val scope: CoroutineS
         return null
     }
 
-    private fun remember(id: String) {
-        if (id in seenIds) return
-        seenIds.addLast(id)
-        if (seenIds.size > MAX_SEEN_IDS) seenIds.removeFirst()
+    private fun remember(id: String, ids: ArrayDeque<String> = seenIds) {
+        if (id in ids) return
+        ids.addLast(id)
+        if (ids.size > MAX_SEEN_IDS) ids.removeFirst()
     }
 
     @Synchronized
@@ -217,8 +258,14 @@ class CallController(private val context: Context, private val scope: CoroutineS
         )
         preview = null
         _state.value = ringing
+        ringWakeLock.acquire(ringing.endsAt - now + WAKE_LOCK_GRACE_MS)
+        // Ein liegen gelassenes Gespräch ist mit dem neuen Klingeln vorbei.
+        IncomingCallNotifier.cancelOngoing(context)
 
-        // Erst ohne Vorschaubild, damit das Klingeln nicht auf die Kamera wartet.
+        // Erst ohne Vorschaubild, damit das Klingeln nicht auf die Kamera wartet. Eine noch
+        // sichtbare Meldung des vorigen Klingelns vorher entfernen: als bloße Aktualisierung
+        // bliebe das neue Klingeln wegen setOnlyAlertOnce stumm und ohne Full-Screen-Intent.
+        IncomingCallNotifier.cancelRinging(context)
         IncomingCallNotifier.showRinging(context, ringing, picture = null)
         // Ton und Vibration kommen von der App selbst, siehe DoorbellRinger.
         DoorbellRinger.start(context)
@@ -255,9 +302,11 @@ class CallController(private val context: Context, private val scope: CoroutineS
     @Synchronized
     private fun showPreview(ringing: CallState.Ringing, picture: Bitmap) {
         // Inzwischen angenommen, abgelehnt, abgelaufen oder neu geklingelt: nichts mehr ändern.
-        if (_state.value != ringing) return
+        // Über die Klingelnummer vergleichen – der Zustand selbst ändert sich (systemCall).
+        val current = _state.value as? CallState.Ringing ?: return
+        if (current.seq != ringing.seq) return
         preview = picture
-        IncomingCallNotifier.showRinging(context, ringing, picture)
+        IncomingCallNotifier.showRinging(context, current, picture)
     }
 
     @Synchronized
@@ -281,6 +330,8 @@ class CallController(private val context: Context, private val scope: CoroutineS
         log(currentTimestamp(), source, R.string.ring_log_accepted)
         stopRingingEffects()
         _state.value = CallState.Active(ringing.seq, ringing.id, systemCall = ringing.systemCall)
+        // Weg zurück zum Gespräch und zum Auflegen, auch wenn kein Klingelbildschirm zu sehen ist.
+        IncomingCallNotifier.showOngoing(context)
         PushRegistrar.reportAnswered(context, ringing.id)
         return true
     }
@@ -299,14 +350,22 @@ class CallController(private val context: Context, private val scope: CoroutineS
 
     /**
      * Annehmen über das System (Uhr, Headset-Taste, Android Auto). Gibt false zurück, wenn
-     * [seq] nicht mehr klingelt. Den Bildschirm öffnet der Full-Screen-Intent; auf dem
+     * [seq] nicht mehr klingelt. Bei entsperrtem Handy war der Full-Screen-Intent nur ein
+     * Heads-up, es gibt also evtl. keinen Klingelbildschirm: ihn öffnen. Blockiert Android das
+     * aus dem Hintergrund, führt die Gesprächs-Meldung (showOngoing) hin. Auf dem
      * Sperrbildschirm läuft der Ton erst nach dem Entsperren (siehe IncomingCallActivity).
      */
     @Synchronized
     fun acceptFromSystem(seq: Int): Boolean {
         val ringing = _state.value as? CallState.Ringing ?: return false
         if (ringing.seq != seq) return false
-        return acceptRinging(ringing, RingSource.SYSTEM)
+        acceptRinging(ringing, RingSource.SYSTEM)
+        // Gesperrt hat der Full-Screen-Intent ihn schon geöffnet; ein neuer würde nur das Display einschalten.
+        if (!context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
+            runCatching { context.startActivity(IncomingCallNotifier.callScreenIntent(context, accept = false)) }
+                .onFailure { Log.w(TAG, "Klingelbildschirm nach Annehmen über das System nicht geöffnet", it) }
+        }
+        return true
     }
 
     /** Das System hat den Anruf [seq] beendet (z. B. Auflegen am Headset). */
@@ -341,6 +400,21 @@ class CallController(private val context: Context, private val scope: CoroutineS
         if (active.seq != seq || active.held == held) return
         log(currentTimestamp(), RingSource.SYSTEM, if (held) R.string.ring_log_held else R.string.ring_log_resumed)
         _state.value = active.copy(held = held)
+    }
+
+    /**
+     * Die Klingel-Benachrichtigung wurde entfernt (Delete-Intent): Wegwischen gilt als Ablehnen,
+     * das System-Timeout nach Ablauf der Klingeldauer dagegen als verpasst – es kommt dem
+     * eigenen Timeout zuvor, wenn dieses verspätet läuft.
+     */
+    @Synchronized
+    fun onRingNotificationDismissed() {
+        val ringing = _state.value as? CallState.Ringing ?: return
+        if (SystemClock.elapsedRealtime() >= ringing.endsAt) {
+            onTimeout(ringing.seq)
+        } else {
+            decline(RingSource.NOTIFICATION)
+        }
     }
 
     /** Ablehnen im Klingelbildschirm oder in der Benachrichtigung; betrifft nur dieses Gerät. */
@@ -390,13 +464,17 @@ class CallController(private val context: Context, private val scope: CoroutineS
         }
     }
 
-    /** Ein anderes Handy hat angenommen: Klingeln beenden, sofern es um dasselbe Klingeln geht. */
+    /**
+     * Ein anderes Handy hat angenommen: Klingeln beenden, sofern es um dasselbe Klingeln geht.
+     * Die ID bleibt gemerkt – kommt das Klingeln selbst erst danach an (überholter Push), läutet es nicht.
+     */
     @Synchronized
     fun answeredElsewhere(rawId: String?, answeredBy: String?) {
         val id = rawId?.let(::normalizeRingId)
         val config = AppConfig(context)
         val timestamp = currentTimestamp()
         val device = answeredBy ?: context.getString(R.string.ring_log_unknown_device)
+        if (id != null) remember(id, answeredIds)
         if (id != null && lastRingId != null && id != lastRingId) {
             // Verspätete Meldung zu einem früheren Klingeln: das aktuelle nicht beenden.
             log(timestamp, RingSource.PUSH, R.string.ring_log_answered_elsewhere_ignored, device)
@@ -413,12 +491,14 @@ class CallController(private val context: Context, private val scope: CoroutineS
         timeoutJob = null
         preview = null
         stopRingingEffects()
+        IncomingCallNotifier.cancelOngoing(context)
         _state.value = CallState.Idle
     }
 
     private fun stopRingingEffects() {
         DoorbellRinger.stop()
         IncomingCallNotifier.cancelRinging(context)
+        if (ringWakeLock.isHeld) ringWakeLock.release()
     }
 
     /**
@@ -451,6 +531,21 @@ class CallController(private val context: Context, private val scope: CoroutineS
         private const val TAG = "CallController"
         private const val DEDUP_WINDOW_MS = 15_000L
         private const val MAX_SEEN_IDS = 20
+
+        /**
+         * Höchstalter einer Ring-ID bei verschlüsselten Pushes: Home Assistant sendet mit TTL 60 s,
+         * der Rest ist großzügiger Spielraum für abweichende Uhren von Handy und Home Assistant –
+         * eine falsch gehende Uhr soll nicht jedes Klingeln still verwerfen. Gegen das erneute
+         * Abspielen eines mitgeschnittenen Pushes genügt das, zusammen mit der ID-Doppelprüfung.
+         */
+        internal const val MAX_RING_AGE_MS = 60 * 60_000L
+
+        /** Etwas länger als die Klingeldauer: das Ende kommt sonst von CallController selbst. */
+        private const val WAKE_LOCK_GRACE_MS = 10_000L
+
+        /** Alter einer Ring-ID aus [normalizeRingId] in ms; null, wenn sie kein Zeitstempel ist. */
+        internal fun ringAgeMs(normalizedId: String, nowMs: Long = System.currentTimeMillis()): Long? =
+            runCatching { nowMs - Instant.parse(normalizedId).toEpochMilli() }.getOrNull()
 
         /**
          * Ring-ID aus einer MQTT-Nachricht: JSON mit "id" (siehe README 4.1). Andere Payloads

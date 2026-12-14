@@ -27,7 +27,12 @@ class LiveViewController(
     private val onStatus: (String) -> Unit,
     /** Ob „Verbinde…“, „Verbunden“ und „Kamera nicht eingerichtet“ gemeldet werden; der Klingelbildschirm zeigt stattdessen „Es klingelt“. */
     private val reportConnection: Boolean,
-    muted: Boolean = false
+    muted: Boolean = false,
+    /**
+     * Bei jedem gelungenen (Neu-)Aufbau, auch ohne [reportConnection]: Der Klingelbildschirm ersetzt
+     * damit eine zuvor gemeldete Fehler- oder VPN-Meldung wieder durch seinen Anrufstatus.
+     */
+    private val onConnected: () -> Unit = {}
 ) {
     /** Eigenes Token statt der Activity: WireGuardTunnel hält es, solange der Tunnel gebraucht wird. */
     private val vpnOwner = Any()
@@ -80,7 +85,10 @@ class LiveViewController(
                 keepAspectRatio = config.keepAspectRatio,
                 muted = muted,
                 jitterBufferMs = config.videoStartBufferMs,
-                onConnected = { route -> if (reportConnection) onStatus(activity.getString(connectedText(route))) },
+                onConnected = { route ->
+                    if (reportConnection) onStatus(activity.getString(connectedText(route)))
+                    onConnected()
+                },
                 onReconnecting = { if (reportConnection) onStatus(activity.getString(R.string.status_reconnecting)) },
                 onError = onStatus,
                 onUidLearned = { uid -> AppConfig(appContext).cameraUid = uid }
@@ -94,12 +102,16 @@ class LiveViewController(
                 muted = muted,
                 startBufferMs = config.videoStartBufferMs,
                 rebufferMs = config.videoRebufferMs,
-                onConnected = { if (reportConnection) onStatus(activity.getString(R.string.status_connected)) },
+                onConnected = {
+                    if (reportConnection) onStatus(activity.getString(R.string.status_connected))
+                    onConnected()
+                },
                 onError = onStatus
             )
         }.also {
-            it.start()
+            // Vor dem Start: sonst holte sich der Ton als Medium kurz den Audio-Fokus, obwohl er zum Anruf gehört.
             it.setVoiceCall(voiceCall)
+            it.start()
         }
         // Live-Bild per RTSP im Heimnetz, P2P an, UID noch unbekannt: kurz über Baichuan nachfragen.
         if (!useBaichuan && access.p2pEnabled && access.uid.isBlank()) {

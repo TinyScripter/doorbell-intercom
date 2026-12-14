@@ -61,6 +61,8 @@ object RingSnapshotStore {
     private const val DIR = "ring_snapshots"
     private const val JPEG_QUALITY = 85
     private const val TEMP_SUFFIX = ".tmp"
+    /** Älter ist eine Temp-Datei ein Rest (z. B. Absturz während [save]), jünger wird sie evtl. noch geschrieben. */
+    private const val TEMP_MAX_AGE_MS = 5 * 60 * 1000L
 
     /** Dateiname des Bilds zu einem Klingeln um [rangAt] (System.currentTimeMillis). */
     fun fileNameFor(rangAt: Long): String = "ring_$rangAt.jpg"
@@ -97,10 +99,14 @@ object RingSnapshotStore {
 
     /**
      * Löscht alle Bilder, auf die kein Eintrag mehr verweist. Fängt seltene Reste ab, z. B. wenn ein
-     * Eintrag schon herausgefallen war, bevor sein Bild fertig geladen war.
+     * Eintrag schon herausgefallen war, bevor sein Bild fertig geladen war. Temp-Dateien, die [save]
+     * vielleicht gerade schreibt, bleiben; erst ältere gelten als Rest.
      */
-    fun deleteUnreferenced(context: Context, referenced: Set<String>) {
-        dir(context).listFiles()?.forEach { if (it.name !in referenced) it.delete() }
+    fun deleteUnreferenced(context: Context, referenced: Set<String>, now: Long = System.currentTimeMillis()) {
+        dir(context).listFiles()?.forEach { file ->
+            val inProgress = file.name.endsWith(TEMP_SUFFIX) && now - file.lastModified() < TEMP_MAX_AGE_MS
+            if (file.name !in referenced && !inProgress) file.delete()
+        }
     }
 
     private fun dir(context: Context) = File(context.noBackupFilesDir, DIR)

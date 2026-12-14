@@ -33,7 +33,14 @@ object DoorbellRinger {
     private var player: MediaPlayer? = null
     private var vibrator: Vibrator? = null
 
-    /** Startet das Klingeln; endet nach AppConfig.ringDurationSeconds oder mit stop(). */
+    /** Ende nach der Klingeldauer; als eigenes Objekt, damit nur genau dieser Auftrag entfernt wird. */
+    private val autoStop = Runnable(::stopNow)
+
+    /**
+     * Startet das Klingeln; endet nach AppConfig.ringDurationSeconds oder mit stop(). Start und Stopp
+     * laufen in Aufrufreihenfolge auf dem Main-Thread: ein kurz nach dem Start gemeldetes Ende
+     * (z. B. "anderswo angenommen" direkt hinter dem Klingeln) stoppt also sicher.
+     */
     fun start(context: Context) {
         handler.post {
             stopNow()
@@ -49,7 +56,7 @@ object DoorbellRinger {
             if (ignoreRingerMode || ringerMode != AudioManager.RINGER_MODE_SILENT) {
                 vibrator = startVibration(appContext, usage)
             }
-            handler.postDelayed(::stopNow, config.ringDurationSeconds * 1000L)
+            handler.postDelayed(autoStop, config.ringDurationSeconds * 1000L)
         }
     }
 
@@ -58,7 +65,8 @@ object DoorbellRinger {
     }
 
     private fun stopNow() {
-        handler.removeCallbacksAndMessages(null)
+        // Nicht die ganze Warteschlange leeren: ein schon eingereihtes stop() oder start() muss erhalten bleiben.
+        handler.removeCallbacks(autoStop)
         player?.run {
             runCatching { stop() }
             release()

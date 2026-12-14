@@ -42,12 +42,14 @@
              sind fürs Querformat vorbereitet (Einstellungen als Spalte in der
              Mitte, begrenzter Tür-Slider, seitliche Insets; siehe
              LargeScreenScreenshotTest); die Einstellungsseiten speichern beim
-             Neuerzeugen wie beim Verlassen (onPause). -->
+             Neuerzeugen wie beim Verlassen (onPause). Ebenso Dunkelmodus (uiMode)
+             und Tastatur: Compose folgt dem Dunkelmodus selbst (isSystemInDarkTheme,
+             colorResource), die Systemleisten-Symbole sind in beiden Modi hell. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:screenOrientation="portrait"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize">
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|navigation">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -121,7 +123,7 @@
             android:launchMode="singleTask"
             android:excludeFromRecents="true"
             android:screenOrientation="portrait"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|navigation"
             android:theme="@style/Theme.DoorbellIntercom.FullScreen" />
 
         <!-- specialUse statt dataSync: dataSync ist ab targetSdk 35 auf 6 h pro

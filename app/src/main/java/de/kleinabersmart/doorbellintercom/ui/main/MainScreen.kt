@@ -40,6 +40,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -168,6 +171,8 @@ fun MainScreen(
                     .fillMaxWidth()
                     .padding(top = 16.dp)
                     .padding(horizontal = 16.dp)
+                    // TalkBack sagt neue Meldungen (verbunden, Tür geöffnet, Fehler) von selbst an.
+                    .semantics { liveRegion = LiveRegionMode.Polite }
                     .testTag(MainTestTags.STATUS_TEXT),
             )
         }

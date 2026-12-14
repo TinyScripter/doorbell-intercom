@@ -38,6 +38,10 @@ class FakeHass:
     def listen_state(self, callback, entity, **kwargs):
         self.listeners.append((callback, entity, kwargs))
 
+    def call_service(self, service, **kwargs):
+        self.services = getattr(self, "services", [])
+        self.services.append((service, kwargs))
+
 
 _hass_module = types.ModuleType("appdaemon.plugins.hass")
 _hass_module.Hass = FakeHass
@@ -81,10 +85,12 @@ class DoorbellPushTest(unittest.TestCase):
         doorbell_push.DoorbellPush._send = self._orig_send
         self.tmp.cleanup()
 
-    def make_app(self, secret=None):
+    def make_app(self, secret=None, mqtt_topic=None):
         args = {"trigger_entity": "binary_sensor.klingel", "devices_file": self.devices_file}
         if secret:
             args["secret"] = secret
+        if mqtt_topic:
+            args["mqtt_topic"] = mqtt_topic
         app = doorbell_push.DoorbellPush(args)
         app.initialize()
         return app
@@ -131,6 +137,29 @@ class DoorbellPushTest(unittest.TestCase):
         self.assertEqual(200, self.request({"device": "A", "action": "unregister"})[1])
         self.assertEqual(["B"], list(self.read_devices()))
         self.assertEqual(404, self.request({"device": "A", "action": "unregister"})[1])
+
+    def test_register_under_new_name_removes_old_entry_with_same_endpoint(self):
+        self.write_devices({"Alt": {"endpoint": "https://e/p"}, "Anderes": {"endpoint": "https://e/x"}})
+        self.assertEqual(200, self.request({"device": "Neu", "endpoint": "https://e/p"})[1])
+        self.assertEqual({"Neu", "Anderes"}, set(self.read_devices()))
+        self.assertTrue(any("Alt" in msg and "umbenannt" in msg for _, msg in self.app.logs))
+
+        # Ein Klingeln erreicht das umbenannte Handy nur einmal, "answered" nicht sich selbst.
+        self.app._ring(RING_ID)
+        self.assertEqual(["https://e/p", "https://e/x"], sorted(ep for ep, _ in self.sent))
+        self.sent.clear()
+        self.app._notify_answered("Neu", RING_ID)
+        self.assertEqual(["https://e/x"], [ep for ep, _ in self.sent])
+
+        # Abmelden unter dem neuen Namen funktioniert weiter.
+        self.assertEqual(200, self.request({"device": "Neu", "action": "unregister"})[1])
+        self.assertEqual(["Anderes"], list(self.read_devices()))
+
+    def test_register_same_name_again_keeps_other_devices(self):
+        self.write_devices({"A": {"endpoint": "https://e/a"}, "B": {"endpoint": "https://e/b"}})
+        self.assertEqual(200, self.request({"device": "A", "endpoint": "https://e/a2"})[1])
+        self.assertEqual({"A": "https://e/a2", "B": "https://e/b"},
+                         {name: info["endpoint"] for name, info in self.read_devices().items()})
 
     def test_get_lists_devices_without_endpoint_urls(self):
         self.write_devices({"A": {"endpoint": "https://ntfy.example/secret123", "last_seen": "x"}})
@@ -189,6 +218,21 @@ class DoorbellPushTest(unittest.TestCase):
         self.assertEqual(["https://e/ok"], [ep for ep, _ in self.sent])
         self.assertEqual({"Kaputt", "Gut"}, set(self.read_devices()))
 
+    def test_error_while_removing_gone_endpoint_is_logged(self):
+        self.write_devices({"Weg": {"endpoint": "https://e/gone"}, "Gut": {"endpoint": "https://e/ok"}})
+        self.fail_with["https://e/gone"] = urllib.error.HTTPError("https://e/gone", 410, "Gone", {}, None)
+
+        def broken_remove(device, endpoint=None):
+            raise OSError("Platte voll")
+
+        self.app._remove_device = broken_remove
+        self.app._ring(RING_ID)
+
+        self.assertEqual(["https://e/ok"], [ep for ep, _ in self.sent])
+        self.assertTrue(any(
+            level == "ERROR" and "Weg" in msg and "Platte voll" in msg for level, msg in self.app.logs
+        ))
+
     def test_device_without_endpoint_is_skipped(self):
         self.write_devices({"Alt": {"token": "fcm"}, "Neu": {"endpoint": "https://e/neu"}})
         self.app._ring(RING_ID)
@@ -211,6 +255,34 @@ class DoorbellPushTest(unittest.TestCase):
             [("https://e/b", {"type": "doorbell_answered", "answered_by": "A", "id": RING_ID})],
             self.sent,
         )
+
+    def test_answered_is_not_published_over_mqtt_without_topic(self):
+        self.write_devices({"A": {"endpoint": "https://e/a"}, "B": {"endpoint": "https://e/b"}})
+        self.app._notify_answered("A", RING_ID)
+        self.assertEqual([], getattr(self.app, "services", []))
+
+    def test_answered_is_published_over_mqtt_with_topic(self):
+        app = self.make_app(secret="geheim", mqtt_topic="doorbell/ring")
+        app._notify_answered("A", RING_ID)
+        [(service, kwargs)] = app.services
+        self.assertEqual("mqtt/publish", service)
+        self.assertEqual("doorbell/ring", kwargs["topic"])
+        self.assertFalse(kwargs["retain"])
+        self.assertEqual(
+            {"type": "doorbell_answered", "answered_by": "A", "id": RING_ID}, json.loads(kwargs["payload"])
+        )
+
+    def test_mqtt_error_does_not_stop_pushes(self):
+        self.write_devices({"A": {"endpoint": "https://e/a"}, "B": {"endpoint": "https://e/b"}})
+        app = self.make_app(secret="geheim", mqtt_topic="doorbell/ring")
+
+        def broken_call_service(service, **kwargs):
+            raise RuntimeError("kein MQTT")
+
+        app.call_service = broken_call_service
+        app._notify_answered("A", RING_ID)
+        self.assertEqual(["https://e/b"], [ep for ep, _ in self.sent])
+        self.assertTrue(any(level == "ERROR" and "kein MQTT" in msg for level, msg in app.logs))
 
     def test_answered_without_or_with_invalid_id_omits_it(self):
         self.write_devices({"A": {"endpoint": "https://e/a"}, "B": {"endpoint": "https://e/b"}})

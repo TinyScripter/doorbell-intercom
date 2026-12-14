@@ -47,7 +47,7 @@ object CameraSnapshot {
     fun fetchHttp(host: String, username: String, password: String): Bitmap? {
         val url = Uri.Builder()
             .scheme("http")
-            .encodedAuthority(host)
+            .encodedAuthority(AppConfig.urlHost(host))
             .path("cgi-bin/api.cgi")
             .appendQueryParameter("cmd", "Snap")
             .appendQueryParameter("channel", "0")

@@ -3,6 +3,7 @@ package de.kleinabersmart.doorbellintercom.baichuan.p2p
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -13,6 +14,8 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** Zuverlässigkeitsschicht gegen eine simulierte Kamera auf Loopback, mit Verlust, Vertauschung und Duplikaten. */
 class BcUdpSessionTest {
@@ -132,6 +135,83 @@ class BcUdpSessionTest {
         } catch (_: SocketTimeoutException) {
             fail("Verbindungsende nicht erkannt")
         } catch (_: IOException) {
+        }
+    }
+
+    /** Ein Disconnect mit fremder cid oder did (z. B. verspätet von einer früheren Verbindung) beendet sie nicht. */
+    @Test
+    fun `foreign disconnect does not end the session`() {
+        val disc = P2pXml.c2dDisc(CLIENT_ID, CAMERA_ID).replace("C2D_DISC", "D2C_DISC")
+        assertFalse(session.handle(BcUdp.Discovery(1, disc.replace("<cid>$CLIENT_ID<", "<cid>${CLIENT_ID + 1}<"))))
+        assertFalse(session.handle(BcUdp.Discovery(2, disc.replace("<did>$CAMERA_ID<", "<did>${CAMERA_ID + 1}<"))))
+        assertFalse(session.handle(BcUdp.Discovery(3, disc.replace("<cid>$CLIENT_ID<", "<cid>${CLIENT_ID + 1}<").replace("D2C_DISC", "R2C_DISC"))))
+        sendToClient(BcUdp.Data(CLIENT_ID, 0, byteArrayOf(4)))
+        assertArrayEquals(byteArrayOf(4), readExactly(1))
+    }
+
+    /** close() von einem anderen Thread mitten in start() (Abbruch des Aufbaus) darf nicht werfen. */
+    @Test
+    fun `close concurrently with start is safe`() {
+        repeat(50) {
+            val other = BcUdpSession(
+                DatagramSocket(0, loopback), InetSocketAddress(loopback, camera.localPort), CLIENT_ID, CAMERA_ID,
+                clock = System::currentTimeMillis
+            )
+            val go = CountDownLatch(1)
+            var error: Throwable? = null
+            val closer = Thread {
+                go.await()
+                try {
+                    other.close()
+                } catch (t: Throwable) {
+                    error = t
+                }
+            }.apply { start() }
+            go.countDown()
+            other.start()
+            closer.join(2000)
+            other.close()
+            error?.let { throw AssertionError("close() warf", it) }
+        }
+        // Nach close() startet nichts mehr.
+        val closedFirst = BcUdpSession(
+            DatagramSocket(0, loopback), InetSocketAddress(loopback, camera.localPort), CLIENT_ID, CAMERA_ID,
+            clock = System::currentTimeMillis
+        )
+        closedFirst.close()
+        closedFirst.start()
+    }
+
+    @Test
+    fun `only packets of this connection count as sign of life`() {
+        assertFalse(session.handle(BcUdp.Data(CLIENT_ID + 1, 0, byteArrayOf(1))))
+        assertFalse(session.handle(BcUdp.Discovery(1, P2pXml.c2dHb(CLIENT_ID + 1, CAMERA_ID).replace("C2D_HB", "D2C_HB"))))
+        assertTrue(session.handle(BcUdp.Discovery(1, P2pXml.c2dHb(CLIENT_ID, CAMERA_ID).replace("C2D_HB", "D2C_HB"))))
+        assertTrue(session.handle(BcUdp.Data(CLIENT_ID, 0, byteArrayOf(1))))
+    }
+
+    /** Ein steter Strom fremder Pakete (kürzer als das Socket-Polling) darf den Timeout nicht aufhalten. */
+    @Test
+    fun `foreign packets do not keep a silent connection alive`() {
+        val client = DatagramSocket(0, loopback)
+        val short = BcUdpSession(
+            client, InetSocketAddress(loopback, camera.localPort), CLIENT_ID, CAMERA_ID,
+            inactivityTimeoutMs = 500, clock = System::currentTimeMillis
+        )
+        val failed = CountDownLatch(1)
+        short.onFailed = { failed.countDown() }
+        short.start()
+        val target = InetSocketAddress(loopback, client.localPort)
+        try {
+            val foreign = BcUdp.Data(CLIENT_ID + 1, 0, byteArrayOf(1)).encode()
+            val deadline = System.currentTimeMillis() + 3000
+            while (failed.count > 0 && System.currentTimeMillis() < deadline) {
+                camera.send(DatagramPacket(foreign, foreign.size, target))
+                Thread.sleep(50)
+            }
+            assertTrue("Inaktivität nicht erkannt", failed.await(0, TimeUnit.MILLISECONDS))
+        } finally {
+            short.close()
         }
     }
 

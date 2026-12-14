@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -16,6 +17,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import org.json.JSONObject
 
 /**
  * Läuft dauerhaft im Vordergrund, hält die MQTT-Verbindung zum lokalen Broker
@@ -31,8 +33,10 @@ import androidx.core.app.NotificationCompat
  *   kommt per Push über Mobilfunk.
  * - Mit Internet kommt das Klingeln per Push, MQTT ist dann pausiert und der
  *   Dienst wartet nur ereignisgesteuert auf Netzwerkwechsel.
- * - Ist der Push gar nicht eingerichtet (keine Registrierungs-URL), läuft MQTT
- *   dauerhaft wie bisher.
+ * - Ist der Push gar nicht eingerichtet (keine Registrierungs-URL) oder kann er
+ *   nicht ankommen (kein Endpunkt vom Verteiler, Meldung bei Home Assistant nicht
+ *   bestätigt oder abgemeldet), läuft MQTT dauerhaft wie bisher. Ändert sich das,
+ *   bewertet der Dienst den Modus neu (Listener auf AppConfig).
  *
  * Wichtig: Für Android-Akku-Optimierung eine Ausnahme für diese App
  * einrichten, sonst killt das System den Dienst im Hintergrund.
@@ -61,6 +65,9 @@ class DoorbellForegroundService : Service() {
 
     private val applyModeRunnable = Runnable { applyMode(force = false) }
 
+    /** Push-Endpunkt oder Meldung bei Home Assistant geändert: ggf. MQTT starten oder pausieren. */
+    private val configListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> scheduleModeUpdate() }
+
     private val wifiCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
             wifiNetworks[network] = caps
@@ -87,6 +94,7 @@ class DoorbellForegroundService : Service() {
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .build()
         connectivityManager.registerNetworkCallback(request, wifiCallback, handler)
+        AppConfig(this).registerChangeListener(configListener)
     }
 
     // Wird bei jedem start() aufgerufen (auch nach "Speichern" in den Einstellungen),
@@ -109,8 +117,10 @@ class DoorbellForegroundService : Service() {
 
     private fun desiredMode(): Mode {
         val offline = offlineWifi()
-        val pushConfigured = AppConfig(this).registrationUrl.isNotBlank()
-        return Mode(mqtt = offline != null || !pushConfigured, bindTo = offline)
+        val config = AppConfig(this)
+        // Nur eine URL reicht nicht: ohne Endpunkt oder bestätigte Meldung kommt kein Push an.
+        val pushWorks = config.registrationUrl.isNotBlank() && config.isPushRegistrationConfirmed
+        return Mode(mqtt = offline != null || !pushWorks, bindTo = offline)
     }
 
     // Entprellt: Ein frisch verbundenes WLAN ist kurz "unbestätigt", und kurze
@@ -170,7 +180,7 @@ class DoorbellForegroundService : Service() {
             password = config.mqttPassword,
             onMessage = { topic, payload ->
                 Log.i(TAG, "MQTT-Nachricht auf $topic empfangen: \"$payload\"")
-                appContainer.callController.onRing(CallController.ringIdFromPayload(payload), source = RingSource.MQTT)
+                onMqttMessage(payload)
             },
             onConnectionChanged = { connected ->
                 updateNotification(
@@ -198,6 +208,21 @@ class DoorbellForegroundService : Service() {
             onGaveUp = { handler.post { onBrokerUnreachable(boundNetwork) } }
         )
         mqttClient?.connect(config.mqttTopic)
+    }
+
+    private fun onMqttMessage(payload: String) {
+        val calls = appContainer.callController
+        when (val message = parseMqttMessage(payload)) {
+            is MqttMessage.Ring -> calls.onRing(message.id, source = RingSource.MQTT)
+            is MqttMessage.Answered -> {
+                // Die Meldung geht an alle auf dem Topic, auch an das Handy, das angenommen hat.
+                if (message.answeredBy != null && message.answeredBy == AppConfig(this).deviceName) {
+                    Log.i(TAG, "Eigene Annahme per MQTT zurückbekommen – ignoriert")
+                } else {
+                    calls.answeredElsewhere(message.id, message.answeredBy)
+                }
+            }
+        }
     }
 
     /** Der Broker war im gebundenen WLAN nie erreichbar: kein Heimnetz, Bindung lösen. */
@@ -244,6 +269,7 @@ class DoorbellForegroundService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(applyModeRunnable)
+        AppConfig(this).unregisterChangeListener(configListener)
         connectivityManager.unregisterNetworkCallback(wifiCallback)
         mqttClient?.disconnect()
         mqttClient = null
@@ -253,7 +279,26 @@ class DoorbellForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /** Inhalt einer MQTT-Nachricht auf dem Klingel-Topic, siehe [parseMqttMessage]. */
+    sealed interface MqttMessage {
+        data class Ring(val id: String?) : MqttMessage
+        data class Answered(val id: String?, val answeredBy: String?) : MqttMessage
+    }
+
     companion object {
+        /**
+         * Nur {"type": "doorbell_answered", …} (von der AppDaemon-App mit "mqtt_topic") meldet die
+         * Annahme auf einem anderen Handy; alles andere klingelt wie bisher – auch die alte Payload
+         * "ring" und JSON ohne oder mit anderem "type".
+         */
+        fun parseMqttMessage(payload: String): MqttMessage {
+            val json = runCatching { JSONObject(payload) }.getOrNull()
+            if (json?.optString("type") == "doorbell_answered") {
+                return MqttMessage.Answered(json.optStringOrNull("id"), json.optStringOrNull("answered_by"))
+            }
+            return MqttMessage.Ring(CallController.ringIdFromPayload(payload))
+        }
+
         private const val TAG = "DoorbellForegroundService"
         private const val NOTIFICATION_ID = 1
         private const val CHANNEL_ID_SERVICE = "doorbell_service"

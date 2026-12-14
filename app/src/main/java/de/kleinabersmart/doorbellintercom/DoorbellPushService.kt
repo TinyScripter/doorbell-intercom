@@ -48,7 +48,8 @@ class DoorbellPushService : PushService() {
         val calls = appContainer.callController
         val ringId = data.optStringOrNull("id")
         when (type) {
-            "doorbell_ring" -> calls.onRing(ringId, source = RingSource.PUSH)
+            // Verschlüsselt ist die ID nicht fälschbar: dann zu alte Klingeln (wieder eingespielt) verwerfen.
+            "doorbell_ring" -> calls.onRing(ringId, source = RingSource.PUSH, rejectStale = message.decrypted)
             // Ein anderes Handy hat angenommen.
             "doorbell_answered" -> calls.answeredElsewhere(ringId, data.optStringOrNull("answered_by"))
         }
@@ -60,14 +61,23 @@ class DoorbellPushService : PushService() {
         // Fehlen bei Verteilern ohne Web-Push-Unterstützung: dann bleibt es unverschlüsselt.
         config.pushPublicKey = endpoint.pubKeySet?.pubKey.orEmpty()
         config.pushAuthSecret = endpoint.pubKeySet?.auth.orEmpty()
-        PushRegistrar.send(this, config.registrationUrl, config.deviceName)
+        // Vom Nutzer abgemeldet: der neue Endpunkt wird erst mit der nächsten Anmeldung gemeldet.
+        if (config.isPushUnregisteredByUser) return
+        // Kommt oft im Hintergrund an, evtl. ohne Verbindung zu Home Assistant: wiederholen.
+        PushRegistrar.sendWithRetry(this)
     }
 
     override fun onRegistrationFailed(reason: FailedReason, instance: String) {
         Log.w(TAG, "Anmeldung beim Push-Verteiler fehlgeschlagen: $reason")
     }
 
+    /**
+     * Der Verteiler hat die App abgemeldet (z. B. dort entfernt). Die Bibliothek vergisst dabei den
+     * Verteiler, ohne Activity lässt er sich nicht neu wählen: das holt der nächste App-Start nach
+     * (PushRegistrar.start), bis dahin meldet SystemCheck die fehlende Registrierung.
+     */
     override fun onUnregistered(instance: String) {
+        Log.w(TAG, "Vom Push-Verteiler abgemeldet")
         AppConfig(this).pushEndpoint = ""
     }
 

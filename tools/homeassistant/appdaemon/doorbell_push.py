@@ -21,6 +21,7 @@ apps.yaml:
       # Optional:
       devices_file: /config/doorbell_devices.json   # Standardwert
       secret: ein-langes-zufaelliges-geheimnis      # Der Endpunkt verlangt dann ?key=...
+      mqtt_topic: doorbell/ring                     # "answered" auch per MQTT (siehe unten)
 
 Für verschlüsselte Pushes (empfohlen, siehe unten) braucht es das Paket
 "cryptography": in der Konfiguration des AppDaemon-Add-ons unter python_packages
@@ -47,6 +48,19 @@ Push-Nachrichten an die Handys:
 
   {"type": "doorbell_ring", "id": "<Ring-ID>"}
   {"type": "doorbell_answered", "answered_by": "<Gerätename>", "id": "<Ring-ID>"}
+
+Ein Gerät ist durch seinen Namen bestimmt. Meldet sich ein Handy unter neuem Namen mit derselben
+Endpoint-URL (umbenannt), wird der alte Eintrag entfernt – sonst bekäme es jeden Push doppelt und
+über den alten Eintrag die eigene Annahme als "anderswo angenommen" gemeldet.
+
+MQTT: Das Klingeln selbst schickt die MQTT-Automation (siehe README, Abschnitt 4.1), nicht diese
+App. Handys, die nur per MQTT erreichbar sind (kein Push eingerichtet, WLAN ohne Internet),
+erfahren von "answered" nur, wenn "mqtt_topic" gesetzt ist: dann geht dieselbe
+"doorbell_answered"-Nachricht zusätzlich über den Dienst mqtt.publish auf dieses Topic (dasselbe
+wie in der App unter "Topic"). Das Handy, das angenommen hat, erkennt seinen Namen und ignoriert
+sie. Erst setzen, wenn alle Handys eine App-Version haben, die "doorbell_answered" per MQTT
+kennt (neuer als 1.0.4) – ältere werten jede Nachricht auf dem Topic als Klingeln. Melden
+kann ein Handy seine Annahme nur mit eingetragener Registrierungs-URL.
 
 Verschlüsselung: Meldet das Handy seine Web-Push-Schlüssel (p256dh, auth) mit und ist
 "cryptography" installiert, gehen die Nachrichten nach RFC 8291 (aes128gcm) verschlüsselt
@@ -177,6 +191,8 @@ class DoorbellPush(Hass):
 
         self._devices_path = self.args.get("devices_file", DEFAULT_DEVICES_FILE)
         self._secret = self.args.get("secret")
+        # Optional: "answered" auch per MQTT an Handys ohne Push (siehe oben).
+        self._mqtt_topic = self.args.get("mqtt_topic")
         if not self._secret:
             # Ohne Geheimnis kann jeder im Netz Geräte eintragen (und so erfahren, wann es
             # klingelt), fremde Geräte abmelden oder per "answered" stummschalten.
@@ -237,8 +253,9 @@ class DoorbellPush(Hass):
         # bereits geparste JSON-Body, bei GET die Query-Parameter; das eigentliche
         # aiohttp-Request-Objekt steckt in kwargs["request"].
         request = kwargs["request"]
+        # Als Bytes vergleichen: compare_digest wirft bei Nicht-ASCII-Strings TypeError (sonst HTTP 500).
         if self._secret and not hmac.compare_digest(
-            request.query.get("key", ""), str(self._secret)
+            request.query.get("key", "").encode("utf-8"), str(self._secret).encode("utf-8")
         ):
             return {"error": "unauthorized"}, 401
 
@@ -294,8 +311,18 @@ class DoorbellPush(Hass):
         with self._lock:
             devices = self._read_devices()
             is_new = device not in devices
+            # Dasselbe Handy unter altem Namen (umbenannt): sonst bekäme es jeden Push doppelt, und
+            # "answered" ginge über den alten Eintrag auch an das Handy, das selbst angenommen hat.
+            renamed = sorted(
+                name for name, info in devices.items()
+                if name != device and isinstance(info, dict) and info.get("endpoint") == endpoint
+            )
+            for name in renamed:
+                del devices[name]
             devices[device] = entry
             self._write_devices(devices)
+        for name in renamed:
+            self.log(f"Alter Eintrag \"{name}\" mit demselben Endpoint entfernt (umbenannt in \"{device}\")")
         self.log(
             f"Gerät \"{device}\" {'registriert' if is_new else 'aktualisiert'}"
             f" ({'verschlüsselt' if encrypted else 'unverschlüsselt'})"
@@ -328,10 +355,13 @@ class DoorbellPush(Hass):
             ]
         }, 200
 
-    def _remove_device(self, device: str) -> bool:
+    def _remove_device(self, device: str, endpoint: str = None) -> bool:
+        """Entfernt das Gerät; mit endpoint nur, wenn es noch genau diesen Endpoint hat."""
         with self._lock:
             devices = self._read_devices()
             if device not in devices:
+                return False
+            if endpoint is not None and devices[device].get("endpoint") != endpoint:
                 return False
             del devices[device]
             self._write_devices(devices)
@@ -362,7 +392,22 @@ class DoorbellPush(Hass):
         data = {"type": "doorbell_answered", "answered_by": answered_by}
         if ring_id:
             data["id"] = ring_id
+        self._publish_mqtt(data)
         self._push(data, exclude=answered_by)
+
+    def _publish_mqtt(self, data: dict):
+        """Für Handys, die nur per MQTT erreichbar sind; nur mit "mqtt_topic" in apps.yaml."""
+        if not self._mqtt_topic:
+            return
+        try:
+            # Nicht "retain": sonst käme die Nachricht bei jedem Neuverbinden wieder (die App
+            # ignoriert gespeicherte Nachrichten ohnehin).
+            self.call_service(
+                "mqtt/publish", topic=self._mqtt_topic, payload=json.dumps(data), qos=1, retain=False
+            )
+            self.log(f"MQTT {data['type']} auf \"{self._mqtt_topic}\" gesendet")
+        except Exception as e:  # noqa: BLE001 – die Pushes sollen trotzdem rausgehen
+            self.log(f"MQTT-Nachricht auf \"{self._mqtt_topic}\" fehlgeschlagen: {e!r}", level="ERROR")
 
     def _push(self, data: dict, exclude: str = None):
         devices = self._load_devices()
@@ -375,8 +420,13 @@ class DoorbellPush(Hass):
         # Alle Geräte gleichzeitig: nacheinander würde ein hängender Endpoint (bis zu
         # TIMEOUT_SECONDS) das Klingeln auf allen folgenden Handys verzögern.
         with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL_PUSHES, len(devices))) as pool:
-            for name, info in devices.items():
-                pool.submit(self._push_device, name, info, data)
+            futures = {name: pool.submit(self._push_device, name, info, data) for name, info in devices.items()}
+        # Was _push_device selbst nicht abfängt (z. B. ein Fehler beim Aufräumen im
+        # HTTPError-Zweig), steckt sonst unbemerkt im Future.
+        for name, future in futures.items():
+            error = future.exception()
+            if error is not None:
+                self.log(f"Push an \"{name}\" fehlgeschlagen (unerwartet): {error!r}", level="ERROR")
 
     def _push_device(self, name: str, info: dict, data: dict):
         # Jedes Gerät einzeln: eine ungültige Endpoint-URL darf die anderen nicht aufhalten.
@@ -391,8 +441,12 @@ class DoorbellPush(Hass):
         except urllib.error.HTTPError as e:
             if e.code in (404, 410):
                 # Endpoint beim Push-Server nicht mehr vorhanden: App deinstalliert oder abgemeldet.
-                self.log(f"Endpoint von \"{name}\" ungültig – Gerät wird entfernt", level="WARNING")
-                self._remove_device(name)
+                # Nur entfernen, wenn das Gerät noch diesen Endpoint hat: während der Push lief, kann
+                # sich das Handy schon mit einem neuen gemeldet haben – der darf nicht verloren gehen.
+                if self._remove_device(name, endpoint):
+                    self.log(f"Endpoint von \"{name}\" ungültig – Gerät entfernt", level="WARNING")
+                else:
+                    self.log(f"Alter Endpoint von \"{name}\" ungültig – inzwischen neu gemeldet, bleibt")
             else:
                 detail = e.read().decode(errors="replace")
                 self.log(f"HTTP {e.code} für \"{name}\": {detail}", level="ERROR")
@@ -411,6 +465,8 @@ class DoorbellPush(Hass):
             "Priority": "urgent",
             "Cache": "no",
             "TTL": str(PUSH_TTL_SECONDS),
+            # Web Push (RFC 8030): dasselbe für andere Push-Server – sofort zustellen, auch im Ruhemodus.
+            "Urgency": "high",
         }
         parsed = parse_web_push_keys(keys.get("p256dh"), keys.get("auth")) if keys else None
         if parsed is not None:

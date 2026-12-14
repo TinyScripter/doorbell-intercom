@@ -183,6 +183,15 @@ and "answered" on another phone only ends that one ring. Any other payload (for
 example the old `"ring"`) still rings; the app then treats everything within
 15 seconds of the first arrival as the same ring.
 
+When one phone accepts, phones reached only over MQTT stop ringing only if the
+AppDaemon app (4.2) also publishes "answered" over MQTT: set `mqtt_topic` in its
+`apps.yaml` entry to the same topic (for example `doorbell/ring`). It then
+publishes `{"type": "doorbell_answered", "answered_by": "<device name>", "id":
+"<ring id>"}` there (not retained); the phone that accepted ignores its own
+message. Set it only once every phone runs an app version newer than 1.0.4:
+older versions treat any message on the topic as a ring. A phone reports that it
+accepted only if a registration URL is entered.
+
 ### 4.2 ntfy push via AppDaemon
 
 1. Install the **AppDaemon** add-on in Home Assistant. For encrypted pushes
@@ -207,6 +216,7 @@ example the old `"ring"`) still rings; the app then treats everything within
      # Optional:
      devices_file: /config/doorbell_devices.json   # default
      secret: a-long-random-secret                  # endpoint then requires ?key=...
+     mqtt_topic: doorbell/ring                     # also send "answered" over MQTT (see 4.1)
    ```
 
    `trigger_entity` is the binary sensor that turns `on` when someone rings.
@@ -255,13 +265,15 @@ encryption. The AppDaemon log shows one line per phone that was pushed to.
 
 Every phone enters the same registration URL and its own device name. When the
 doorbell rings, all registered phones are pushed. When one phone accepts, the
-others are told to stop ringing.
+others are told to stop ringing. Renaming a phone replaces its old entry (same
+endpoint URL) instead of adding a second one.
 
 #### Removing phones
 
-- **On the phone:** Settings → Push settings → **Unregister** ("Abmelden"). As long as a URL is
-  entered, the app registers again on the next start; clear the URL or
-  uninstall the app to stay unregistered.
+- **On the phone:** Settings → Push settings → **Unregister** ("Abmelden"). This
+  removes the name under which the phone was last registered. The phone stays
+  unregistered until you tap **Register now** again or change the URL or the
+  device name.
 - **From Home Assistant** (for example for a lost phone):
 
   ```
@@ -469,9 +481,11 @@ is missing (`gradle/gradle-daemon-jvm.properties`).
    release build (application ID suffix `.debug`, red name suffix and a red
    icon with a hammer). Their settings are separate.
 3. For a signed **release** build, put the signing values in
-   `~/.gradle/gradle.properties` (not in the repository): `releaseStoreFile`,
-   `releaseStorePassword`, `intercomKeyAlias`, `intercomKeyPassword`. Without
-   them the release APK is built unsigned (for example for F-Droid).
+   `~/.gradle/gradle.properties` (not in the repository): `intercomStoreFile`
+   (or `releaseStoreFile`), `intercomStorePassword` (or `releaseStorePassword`),
+   `intercomKeyAlias`, `intercomKeyPassword`. Without any of them the release
+   APK is built unsigned (for example for F-Droid); if only some are set, the
+   release build fails and names the missing ones.
 
 Release builds are shrunk with R8 (`app/proguard-rules.pro`), which also
 removes debug log lines. Keep `app/build/outputs/mapping/<variant>/mapping.txt`

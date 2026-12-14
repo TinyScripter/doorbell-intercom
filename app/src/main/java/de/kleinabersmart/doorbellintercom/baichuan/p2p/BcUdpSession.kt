@@ -53,7 +53,15 @@ internal class BcUdpSession(
     @Volatile private var readTimeoutMs = 0
     @Volatile private var lastReceivedAt = 0L
     @Volatile private var sendFailing = false
-    private val threads = mutableListOf<Thread>()
+    /**
+     * Fest angelegt statt in [start] gefüllt: [close] kann von einem anderen Thread mitten in [start]
+     * kommen (z. B. Abbruch des Verbindungsaufbaus), eine wachsende Liste wäre dann nicht sicher.
+     */
+    private val threads = listOf(
+        Thread(::receiveLoop, "BcUdpReceive").apply { priority = Thread.MAX_PRIORITY; isDaemon = true },
+        Thread(::timerLoop, "BcUdpTimer").apply { priority = Thread.MAX_PRIORITY; isDaemon = true }
+    )
+    private val started = AtomicBoolean(false)
 
     /** Wird einmal aufgerufen, wenn die Verbindung von selbst endet (nicht nach [close]). */
     @Volatile var onFailed: ((IOException) -> Unit)? = null
@@ -61,10 +69,10 @@ internal class BcUdpSession(
     val input: InputStream = SessionInput()
     val output: OutputStream = SessionOutput()
 
+    /** Einmal; nach [close] ohne Wirkung (die Threads endeten ohnehin sofort). */
     fun start() {
+        if (closed.get() || !started.compareAndSet(false, true)) return
         lastReceivedAt = clock()
-        threads += Thread(::receiveLoop, "BcUdpReceive").apply { priority = Thread.MAX_PRIORITY; isDaemon = true }
-        threads += Thread(::timerLoop, "BcUdpTimer").apply { priority = Thread.MAX_PRIORITY; isDaemon = true }
         threads.forEach(Thread::start)
     }
 
@@ -80,39 +88,48 @@ internal class BcUdpSession(
         try {
             socket.soTimeout = SOCKET_POLL_MS
             while (!closed.get()) {
+                // Bei jedem Durchlauf prüfen: Fremde oder unlesbare Pakete dürfen den Timeout nicht aufhalten.
+                if (clock() - lastReceivedAt > inactivityTimeoutMs) {
+                    throw IOException("P2P: seit ${inactivityTimeoutMs / 1000} s keine Daten von der Kamera")
+                }
                 try {
                     packet.setLength(buffer.size)
                     socket.receive(packet)
                 } catch (_: SocketTimeoutException) {
-                    if (clock() - lastReceivedAt > inactivityTimeoutMs) {
-                        throw IOException("P2P: seit ${inactivityTimeoutMs / 1000} s keine Daten von der Kamera")
-                    }
                     continue
                 }
                 if (packet.socketAddress != remote) continue
+                // Auch eine RuntimeException beim Lesen eines einzelnen Pakets verwirft nur dieses.
                 val decoded = try {
                     BcUdp.decode(buffer, packet.length)
-                } catch (e: IOException) {
+                } catch (e: Exception) {
                     Log.d(TAG, "Unlesbares Paket verworfen: ${e.message}")
                     continue
                 }
-                lastReceivedAt = clock()
-                handle(decoded)
+                if (handle(decoded)) lastReceivedAt = clock()
             }
         } catch (e: IOException) {
             fail(e)
         }
     }
 
-    internal fun handle(packet: BcUdp) {
-        when (packet) {
-            is BcUdp.Data -> if (packet.connectionId == clientId) onData(packet)
-            is BcUdp.Ack -> if (packet.connectionId == clientId) onAck(packet)
-            is BcUdp.Discovery -> when (P2pXml.type(packet.xml)) {
-                "D2C_DISC" -> fail(IOException("P2P: Kamera hat die Verbindung beendet"))
-                "R2C_DISC" -> fail(IOException("P2P: Reolink-Relay hat die Verbindung beendet"))
-                else -> Unit // D2C_HB u. a.
+    /** Verarbeitet [packet]; true, wenn es zu dieser Verbindung gehört (zählt als Lebenszeichen). */
+    internal fun handle(packet: BcUdp): Boolean = when (packet) {
+        is BcUdp.Data -> (packet.connectionId == clientId).also { if (it) onData(packet) }
+        is BcUdp.Ack -> (packet.connectionId == clientId).also { if (it) onAck(packet) }
+        is BcUdp.Discovery -> {
+            // Ohne cid/did (z. B. manche Heartbeats) gilt sie als unsere; mit fremder cid oder did nicht –
+            // dann beendet auch ein Disconnect nicht diese Verbindung (z. B. ein verspäteter einer früheren).
+            val ours = (P2pXml.int(packet.xml, "cid") ?: clientId) == clientId &&
+                (P2pXml.int(packet.xml, "did") ?: cameraId) == cameraId
+            if (ours) {
+                when (P2pXml.type(packet.xml)) {
+                    "D2C_DISC" -> fail(IOException("P2P: Kamera hat die Verbindung beendet"))
+                    "R2C_DISC" -> fail(IOException("P2P: Reolink-Relay hat die Verbindung beendet"))
+                    else -> Unit // D2C_HB u. a.
+                }
             }
+            ours
         }
     }
 

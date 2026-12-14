@@ -25,6 +25,7 @@ import de.kleinabersmart.doorbellintercom.PushSettingsActivity
 import de.kleinabersmart.doorbellintercom.R
 import de.kleinabersmart.doorbellintercom.RingingSettingsActivity
 import de.kleinabersmart.doorbellintercom.WireGuardTunnel
+import de.kleinabersmart.doorbellintercom.installWireGuard
 import de.kleinabersmart.doorbellintercom.ui.settings.SettingsTestTags as Tags
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -53,9 +54,11 @@ import org.robolectric.shadows.ShadowToast
  *    RESULT_CANCELED and restarts nothing;
  *  - a real change returns RESULT_OK and restarts the background service once
  *    (DoorbellForegroundService.startOrStop: started with MQTT fallback on, stopped with it off);
- *  - "changed in this session" survives a recreation of the Activity;
+ *  - "changed in this session" survives a recreation of the Activity, and so does invalid input
+ *    (which is never saved, so it cannot be reloaded from AppConfig);
  *  - Ringing: ringtone picker intent and result; Connections: the WireGuard permission request;
- *    Push: register/unregister checks use the current, unsaved field values.
+ *    Push: register uses the current, unsaved fields (empty name = default name), unregister the
+ *    saved/registered values.
  *
  * The registration URL is kept blank, so PushRegistrar.start (part of the restart) does nothing.
  */
@@ -220,6 +223,55 @@ class SettingsSectionPersistenceTest {
         assertEquals(Activity.RESULT_OK, resultCode(activity))
     }
 
+    /** Like an invalid port: the error stays under the field, the saved host is kept. */
+    @Test
+    fun camera_invalidHost_keepsSavedHost() {
+        val activity = harness.launch(CameraSettingsActivity::class.java).get()
+
+        node(Tags.FIELD_CAMERA_HOST).performTextReplacement("[fe80::1]:9000")
+        activity.finish()
+
+        assertEquals("192.168.178.40", config.cameraHost)
+        assertEquals(Activity.RESULT_CANCELED, resultCode(activity))
+    }
+
+    /** The UID of the old camera would keep P2P pointed at it; BcConnectionPool only learns a missing one. */
+    @Test
+    fun camera_otherHost_forgetsUidOfOldCamera() {
+        config.cameraUid = "95270000ABCDEFGH"
+        val activity = harness.launch(CameraSettingsActivity::class.java).get()
+
+        node(Tags.FIELD_CAMERA_HOST).performTextReplacement("192.168.178.41")
+        activity.finish()
+
+        assertEquals("192.168.178.41", config.cameraHost)
+        assertEquals("", config.cameraUid)
+    }
+
+    @Test
+    fun camera_sameHost_keepsUid() {
+        config.cameraUid = "95270000ABCDEFGH"
+        val activity = harness.launch(CameraSettingsActivity::class.java).get()
+
+        node(Tags.FIELD_CAMERA_USER).performTextReplacement("viewer")
+        activity.finish()
+
+        assertEquals("95270000ABCDEFGH", config.cameraUid)
+    }
+
+    /** Without a host only P2P is left, and the UID could not be learned again. */
+    @Test
+    fun camera_clearedHost_keepsUidForP2pOnly() {
+        config.cameraUid = "95270000ABCDEFGH"
+        val activity = harness.launch(CameraSettingsActivity::class.java).get()
+
+        node(Tags.FIELD_CAMERA_HOST).performTextReplacement("")
+        activity.finish()
+
+        assertEquals("", config.cameraHost)
+        assertEquals("95270000ABCDEFGH", config.cameraUid)
+    }
+
     @Test
     fun camera_onPause_persistsAndLaterFinishReturnsOk() {
         val controller = harness.launch(CameraSettingsActivity::class.java)
@@ -256,6 +308,26 @@ class SettingsSectionPersistenceTest {
         controller.get().finish()
 
         assertEquals(Activity.RESULT_OK, resultCode(controller.get()))
+        assertNoServiceRestart()
+    }
+
+    /** Invalid input is not saved; after rotation or a dark-mode switch it must still be in the field. */
+    @Test
+    fun camera_invalidInputSurvivesRecreation_savedValuesUnchanged() {
+        val controller = harness.launch(CameraSettingsActivity::class.java)
+        node(Tags.FIELD_CAMERA_HOST).performTextReplacement("[fe80::1]:9000")
+        node(Tags.FIELD_CAMERA_BC_PORT).performTextReplacement("99999")
+
+        controller.recreate()
+        harness.settle()
+
+        assertEquals("[fe80::1]:9000", node(Tags.FIELD_CAMERA_HOST).editableText())
+        assertEquals("99999", node(Tags.FIELD_CAMERA_BC_PORT).editableText())
+        assertEquals("192.168.178.40", config.cameraHost)
+        assertEquals(9000, config.cameraBcPort)
+
+        controller.get().finish()
+        assertEquals(Activity.RESULT_CANCELED, resultCode(controller.get()))
         assertNoServiceRestart()
     }
 
@@ -412,7 +484,7 @@ class SettingsSectionPersistenceTest {
     }
 
     @Test
-    fun push_registerAndUnregister_checkCurrentUnsavedFields() {
+    fun push_register_usesUnsavedFieldsAndDefaultName_unregister_usesSavedValues() {
         val activity = harness.launch(PushSettingsActivity::class.java).get()
 
         node(Tags.BTN_REGISTER_DEVICE).performScrollTo().performClick()
@@ -420,20 +492,49 @@ class SettingsSectionPersistenceTest {
         node(Tags.BTN_UNREGISTER_DEVICE).performScrollTo().performClick()
         assertEquals(str(R.string.status_register_url_missing), ShadowToast.getTextOfLatestToast())
 
-        // Typed but not yet saved: the URL check passes, the cleared device name does not.
+        // Typed but not yet saved: register takes the URL from the field; a cleared device name
+        // means the default name (as when saving), not an error.
         node(Tags.FIELD_REGISTRATION_URL).performTextReplacement("https://ha.local/api/webhook/x")
         node(Tags.FIELD_DEVICE_NAME).performTextReplacement("   ")
         node(Tags.BTN_REGISTER_DEVICE).performScrollTo().performClick()
-        assertEquals(str(R.string.status_register_device_blank), ShadowToast.getTextOfLatestToast())
+        harness.settle()
+        assertTrue(
+            ShadowToast.getTextOfLatestToast(),
+            ShadowToast.getTextOfLatestToast() in
+                setOf(str(R.string.status_push_setting_up), str(R.string.status_no_push_distributor)),
+        )
+        val defaultName = config.deviceName
+        assertTrue("default name: $defaultName", defaultName.startsWith("${Build.MODEL} ("))
+
+        // Unregister removes what was registered or saved, not the unsaved URL in the field.
         node(Tags.BTN_UNREGISTER_DEVICE).performScrollTo().performClick()
-        assertEquals(str(R.string.status_register_device_blank), ShadowToast.getTextOfLatestToast())
+        assertEquals(str(R.string.status_register_url_missing), ShadowToast.getTextOfLatestToast())
         assertEquals("", config.registrationUrl)
 
-        // Back to the stored values: leaving the page is no change (and contacts no server).
-        node(Tags.FIELD_REGISTRATION_URL).performTextClearance()
-        node(Tags.FIELD_DEVICE_NAME).performTextReplacement("Pixel 9 (a1b2)")
+        // Saving the empty field keeps the name that was used for registering.
         activity.finish()
-        assertEquals(Activity.RESULT_CANCELED, resultCode(activity))
+        assertEquals(defaultName, config.deviceName)
+    }
+
+    @Test
+    fun push_invalidInputSurvivesRecreation_savedValuesUnchanged() {
+        val controller = harness.launch(PushSettingsActivity::class.java)
+        node(Tags.FIELD_REGISTRATION_URL).performTextReplacement("ha.local/api")
+        node(Tags.FIELD_MQTT_HOST).performTextReplacement("mqtt local")
+        node(Tags.FIELD_MQTT_PORT).performTextReplacement("70000")
+
+        controller.recreate()
+        harness.settle()
+
+        assertEquals("ha.local/api", node(Tags.FIELD_REGISTRATION_URL).editableText())
+        assertEquals("mqtt local", node(Tags.FIELD_MQTT_HOST).editableText())
+        assertEquals("70000", node(Tags.FIELD_MQTT_PORT).editableText())
+        assertEquals("", config.registrationUrl)
+        assertEquals("192.168.178.10", config.mqttHost)
+        assertEquals(1883, config.mqttPort)
+
+        controller.get().finish()
+        assertEquals(Activity.RESULT_CANCELED, resultCode(controller.get()))
         assertNoServiceRestart()
     }
 
@@ -455,6 +556,22 @@ class SettingsSectionPersistenceTest {
         assertEquals(Activity.RESULT_OK, resultCode(activity))
         assertServiceStartedOnce()
         assertNull("no permission needed without auto-VPN", shadowOf(activity).lastRequestedPermission)
+    }
+
+    @Test
+    fun connections_invalidInputSurvivesRecreation_savedValuesUnchanged() {
+        val controller = harness.launch(ConnectionsSettingsActivity::class.java)
+        node(Tags.FIELD_DOOR_OPEN_URL).performTextReplacement("ha.local/api/webhook/open")
+
+        controller.recreate()
+        harness.settle()
+
+        assertEquals("ha.local/api/webhook/open", node(Tags.FIELD_DOOR_OPEN_URL).editableText())
+        assertEquals("https://ha.example.com/api/webhook/door_open", config.doorOpenUrl)
+
+        controller.get().finish()
+        assertEquals(Activity.RESULT_CANCELED, resultCode(controller.get()))
+        assertNoServiceRestart()
     }
 
     @Test
@@ -537,11 +654,21 @@ class SettingsSectionPersistenceTest {
     fun connections_autoVpnAlreadyOnWithoutPermission_requestsItOnOpen() {
         // E.g. switched on by an import on another phone.
         config.wireguardAutoVpn = true
+        installWireGuard(testApp)
         val activity = harness.launch(ConnectionsSettingsActivity::class.java).get()
 
         val request = shadowOf(activity).lastRequestedPermission
         assertNotNull("WireGuard permission not requested on open", request)
         assertArrayEquals(arrayOf(WireGuardTunnel.PERMISSION_CONTROL_TUNNELS), request.requestedPermissions)
+    }
+
+    /** Without WireGuard Android denies the unknown permission at once: no request (and toast) on every open. */
+    @Test
+    fun connections_autoVpnOnWithoutWireGuard_requestsNothingOnOpen() {
+        config.wireguardAutoVpn = true
+        val activity = harness.launch(ConnectionsSettingsActivity::class.java).get()
+
+        assertNull(shadowOf(activity).lastRequestedPermission)
     }
 
     private companion object {

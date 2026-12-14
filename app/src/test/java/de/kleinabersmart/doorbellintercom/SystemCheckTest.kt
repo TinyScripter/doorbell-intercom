@@ -94,6 +94,25 @@ class SystemCheckTest {
         assertEquals(listOf(R.string.check_push_not_registered), titles())
     }
 
+    /** Deliberately unregistered: no permanent "not registered" finding (and no main-screen hint). */
+    @Test
+    fun push_unregisteredByUser_isNoFinding() {
+        config.registrationUrl = "https://ha.example.com/api/appdaemon/doorbell_push"
+        installPushDistributor(app)
+        config.markPushUnregisteredByUser(config.registrationUrl, config.deviceName)
+
+        // Without MQTT no ring can arrive at all: that is still reported.
+        assertEquals(listOf(R.string.check_no_ring_path), titles())
+
+        config.mqttFallbackEnabled = true
+        config.mqttHost = "192.168.178.10"
+        assertEquals(emptyList<Int>(), titles())
+
+        // Another device name counts as a new setup, which registers again automatically.
+        config.deviceName = "Hallway tablet"
+        assertEquals(listOf(R.string.check_push_not_registered), titles())
+    }
+
     @Test
     fun autoVpn_needsWireGuardAppThenPermission() {
         config.mqttFallbackEnabled = true

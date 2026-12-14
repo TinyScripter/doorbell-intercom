@@ -1,12 +1,14 @@
 package de.kleinabersmart.doorbellintercom
 
 import android.content.pm.PackageManager
+import android.os.Bundle
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import de.kleinabersmart.doorbellintercom.baichuan.BcConnectionPool
 import de.kleinabersmart.doorbellintercom.ui.settings.ConnectionsSettingsScreen
 import de.kleinabersmart.doorbellintercom.ui.settings.ConnectionsSettingsUiState
+import de.kleinabersmart.doorbellintercom.ui.settings.SettingsValidation
 
 /**
  * Einstellungen: weitere Verbindungen (Türöffner-Webhook, WireGuard-VPN, Reolink-P2P).
@@ -41,8 +43,6 @@ class ConnectionsSettingsActivity : SettingsSectionActivity() {
             cameraUid = config.cameraUid,
             p2pAllowRelay = config.p2pAllowRelay,
         )
-        // Auto-VPN kann per Import an sein, ohne dass die Berechtigung je erfragt wurde.
-        requestWireguardPermissionIfNeeded()
         return {
             ConnectionsSettingsScreen(
                 state = uiState.value,
@@ -56,9 +56,28 @@ class ConnectionsSettingsActivity : SettingsSectionActivity() {
         }
     }
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Auto-VPN kann per Import an sein, ohne dass die Berechtigung je erfragt wurde. Nicht nach
+        // dem Neuerzeugen (die Abfrage läuft dann schon oder wurde eben beantwortet) und nicht ohne
+        // WireGuard: die unbekannte Berechtigung lehnt Android sofort ab, bei jedem Öffnen mit Toast.
+        // Fehlt WireGuard, meldet das SystemCheck; das Einschalten des Schalters fragt weiterhin.
+        if (savedInstanceState == null && isWireGuardInstalled()) requestWireguardPermissionIfNeeded()
+    }
+
+    private fun isWireGuardInstalled(): Boolean =
+        try {
+            // Sichtbar dank <queries> im Manifest.
+            packageManager.getPackageInfo(WireGuardTunnel.WIREGUARD_PACKAGE, 0)
+            true
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        }
+
     override fun saveFieldsIntoConfig() {
         val state = uiState.value
-        config.doorOpenUrl = state.doorOpenUrl.trim()
+        // Ungültig (Fehler unter dem Feld): wie bei den Ports bleibt der gespeicherte Wert.
+        config.doorOpenUrl = SettingsValidation.parseUrl(state.doorOpenUrl, current = config.doorOpenUrl)
         config.wireguardAutoVpn = state.wireguardAutoVpn
         config.wireguardTunnel = state.wireguardTunnel.trim()
         config.silentWhenUnreachable = state.silentWhenUnreachable
@@ -70,6 +89,15 @@ class ConnectionsSettingsActivity : SettingsSectionActivity() {
         learnUidIfMissing()
     }
 
+    override fun saveFieldTexts(outState: Bundle) {
+        outState.putString(STATE_FIELD_DOOR_OPEN_URL, uiState.value.doorOpenUrl)
+    }
+
+    override fun restoreFieldTexts(savedState: Bundle) {
+        val state = uiState.value
+        uiState.value = state.copy(doorOpenUrl = savedState.getString(STATE_FIELD_DOOR_OPEN_URL) ?: state.doorOpenUrl)
+    }
+
     /** P2P an, aber UID unbekannt: im Heimnetz kurz über Baichuan nachfragen (BcConnectionPool). */
     private fun learnUidIfMissing() {
         if (uidLearningStarted) return
@@ -77,12 +105,16 @@ class ConnectionsSettingsActivity : SettingsSectionActivity() {
         uidLearningStarted = true
         val appContext = applicationContext
         BcConnectionPool.prewarm(config.cameraAccess().copy(p2pEnabled = false), holdMs = 0) { uid ->
-            AppConfig(appContext).cameraUid = uid
-            // Ins Feld übernehmen, sofern dort inzwischen nichts eingetippt wurde.
+            // Auf dem UI-Thread, damit kein persist() zwischen Speichern und neuem Vergleichsstand liegt.
             runOnUiThread {
-                if (!isDestroyed && uiState.value.cameraUid.isBlank()) {
+                AppConfig(appContext).cameraUid = uid
+                if (isDestroyed) return@runOnUiThread
+                // Ins Feld übernehmen, sofern dort inzwischen nichts eingetippt wurde.
+                if (uiState.value.cameraUid.isBlank()) {
                     uiState.value = uiState.value.copy(cameraUid = uid)
                 }
+                // Gelernt, nicht eingetragen: kein "gespeichert" beim Verlassen der Seite.
+                acceptAutomaticChanges()
             }
         }
     }
@@ -92,5 +124,9 @@ class ConnectionsSettingsActivity : SettingsSectionActivity() {
         if (!uiState.value.wireguardAutoVpn) return
         if (checkSelfPermission(WireGuardTunnel.PERMISSION_CONTROL_TUNNELS) == PackageManager.PERMISSION_GRANTED) return
         wireguardPermissionLauncher.launch(WireGuardTunnel.PERMISSION_CONTROL_TUNNELS)
+    }
+
+    private companion object {
+        const val STATE_FIELD_DOOR_OPEN_URL = "field_door_open_url"
     }
 }

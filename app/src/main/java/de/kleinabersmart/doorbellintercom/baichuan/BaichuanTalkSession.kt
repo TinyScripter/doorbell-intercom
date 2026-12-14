@@ -18,7 +18,9 @@ import de.kleinabersmart.doorbellintercom.CameraErrors
 import de.kleinabersmart.doorbellintercom.R
 import de.kleinabersmart.doorbellintercom.baichuan.p2p.P2pException
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
 
 /**
  * Kapselt eine vollständige Gegensprech-Session: nutzt die gemeinsame Baichuan-Verbindung
@@ -53,10 +55,13 @@ class BaichuanTalkSession(
         thread = Thread({ runSession() }, "BaichuanTalk").apply { start() }
     }
 
+    /**
+     * Blockiert nicht (wird vom UI-Thread gerufen). Der Abbau läuft im Session-Thread weiter;
+     * eine neue Session wartet darauf über [SESSION_LOCK].
+     */
     fun stop() {
         stopRequested = true
         running.set(false)
-        thread?.join(2000)
         thread = null
     }
 
@@ -65,6 +70,19 @@ class BaichuanTalkSession(
     private fun postSpeaking(speaking: Boolean) = mainHandler.post { if (!stopRequested) onSpeaking?.invoke(speaking) }
 
     private fun runSession() {
+        // Erst wenn die vorige Session ganz abgebaut ist (inkl. TalkReset), sonst setzt deren
+        // TalkReset das Gegensprechen dieser Session auf der Kamera zurück.
+        while (!SESSION_LOCK.tryLock(100, TimeUnit.MILLISECONDS)) {
+            if (!running.get()) return
+        }
+        try {
+            runLocked()
+        } finally {
+            SESSION_LOCK.unlock()
+        }
+    }
+
+    private fun runLocked() {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) {
@@ -77,20 +95,25 @@ class BaichuanTalkSession(
         var client: BaichuanTalkClient? = null
         var audioRecord: AudioRecord? = null
         var effects: List<AudioEffect> = emptyList()
-        // Nur wer das Gegensprechen selbst gestartet hat, beendet es: Eine beim Aufbau schon
-        // abgebrochene Session darf das Gegensprechen einer neueren nicht abwürgen.
+        // Nur wer das Gegensprechen selbst gestartet hat, beendet es (scheitert startTalk, z. B.
+        // weil die Reolink-App gerade spricht, bleibt deren Gegensprechen unberührt).
         var talkStarted = false
         try {
             Log.d(TAG, "Starte Talk-Session, Kanal $channel")
             // Dieselbe Verbindung wie das Live-Bild, falls das über Baichuan läuft.
             lease = BcConnectionPool.acquire(access)
-            // Der Aufbau über P2P kann länger dauern, als stop() wartet.
+            // Der Aufbau über P2P kann dauern; inzwischen gestoppt?
             if (!running.get()) return
             client = BaichuanTalkClient(lease.connection)
-            val ability = client.getTalkAbility(channel)
+            val reported = client.getTalkAbility(channel)
             if (!running.get()) return
+            // Unsinnige Blockgröße der Kamera: 0 würde den Encoder endlos kreisen lassen.
+            val ability = reported.copy(lengthPerEncoder = sanitizeBlockSize(reported.lengthPerEncoder))
             client.startTalk(channel, ability)
             talkStarted = true
+            // Während startTalk gestoppt: gleich wieder zurücksetzen (finally). Eine neuere
+            // Session wartet so lange auf SESSION_LOCK, ihr Gegensprechen bleibt unberührt.
+            if (!running.get()) return
             postStatus(context.getString(R.string.status_talk_active))
 
             val sampleRate = ability.sampleRate
@@ -132,12 +155,17 @@ class BaichuanTalkSession(
             var total = 0
             var speaking = false
             var lastSpeechAt = 0L
+            var filled = 0
             while (running.get()) {
-                val read = record.read(pcmBuffer, 0, pcmBuffer.size)
+                val got = record.read(pcmBuffer, filled, pcmBuffer.size - filled)
                 // Negative Werte sind Fehlercodes (z. B. ERROR_DEAD_OBJECT, wenn ein Anruf das
                 // Mikrofon übernimmt) und bleiben bestehen – weiterlesen würde endlos kreisen.
-                if (read < 0) throw IOException("Mikrofon-Fehler (AudioRecord.read = $read)")
-                if (read == 0) continue
+                if (got < 0) throw IOException("Mikrofon-Fehler (AudioRecord.read = $got)")
+                // Nur volle Blöcke kodieren: kurze Lesevorgänge ergäben verkürzte ADPCM-Blöcke.
+                filled += got
+                if (filled < pcmBuffer.size) continue
+                filled = 0
+                val read = pcmBuffer.size
                 readCount++
                 var blockPeak = 0
                 for (i in 0 until read) blockPeak = maxOf(blockPeak, kotlin.math.abs(pcmBuffer[i].toInt()))
@@ -163,8 +191,7 @@ class BaichuanTalkSession(
                     Log.d(TAG, "Pegel: Spitze vorher=$peakIn nachher=$peakOut, übersteuert=$clipped/$total")
                     peakIn = 0; peakOut = 0; clipped = 0; total = 0
                 }
-                val samples = if (read == pcmBuffer.size) pcmBuffer else pcmBuffer.copyOf(read)
-                val blocks = encoder.encode(samples, blockSize)
+                val blocks = encoder.encode(pcmBuffer, blockSize)
                 if (blocks.isNotEmpty()) {
                     client.sendTalkAudio(channel, blocks)
                 }
@@ -195,6 +222,17 @@ class BaichuanTalkSession(
 
     companion object {
         private const val TAG = "BaichuanTalkSession"
+
+        /** Immer nur eine Session gleichzeitig, siehe runSession(). */
+        private val SESSION_LOCK = ReentrantLock()
+
+        private const val DEFAULT_BLOCK_SIZE = 320
+        /** Größere Blöcke passen nicht mehr in das 16-Bit-Längenfeld der BcMedia-Frames. */
+        private const val MAX_BLOCK_SIZE = 4096
+
+        /** Samples pro ADPCM-Block; Werte außerhalb von 1..[MAX_BLOCK_SIZE] ersetzt durch den Standard. */
+        internal fun sanitizeBlockSize(lengthPerEncoder: Int): Int =
+            if (lengthPerEncoder in 1..MAX_BLOCK_SIZE) lengthPerEncoder else DEFAULT_BLOCK_SIZE
 
         /**
          * Ab dieser Spitze (vor der Verstärkung) gilt ein Block als Sprache. Stille liegt

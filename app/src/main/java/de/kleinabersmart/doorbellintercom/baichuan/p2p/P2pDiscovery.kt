@@ -208,15 +208,16 @@ internal class P2pDiscovery(
         val reply = retrySend(request, register, minOf(deadline, now() + REGISTER_TIMEOUT_MS)) { packet, _ ->
             if (P2pXml.type(packet.xml) != "R2C_C_R") return@retrySend null
             val xml = packet.xml
-            val dev = P2pXml.address(xml, "dev")
-            val dmap = P2pXml.address(xml, "dmap")
-            val relay = P2pXml.address(xml, "relay")
-            if (dev == null && dmap == null && relay == null) return@retrySend null
+            // Vor den Adressen prüfen: Eine Absage kommt meist ganz ohne Adressen.
             val rsp = P2pXml.int(xml, "rsp") ?: 0
             if (rsp == -1 || rsp == -3) return@retrySend P2pException(
                 P2pException.Reason.CAMERA_NOT_REGISTERED,
                 "P2P: Kamera bei Reolink nicht erreichbar (rsp $rsp, UID falsch oder Kamera offline)"
             )
+            val dev = P2pXml.address(xml, "dev")
+            val dmap = P2pXml.address(xml, "dmap")
+            val relay = P2pXml.address(xml, "relay")
+            if (dev == null && dmap == null && relay == null) return@retrySend null
             val sid = P2pXml.int(xml, "sid") ?: return@retrySend null
             Registration(register, clientId, sid, dmap, relay)
         } ?: throw P2pException(P2pException.Reason.CAMERA_NOT_REGISTERED, "P2P: Register-Server antwortet nicht")
@@ -230,6 +231,8 @@ internal class P2pDiscovery(
         val outcome = LinkedBlockingQueue<Any>()
         val done = AtomicBoolean(false)
         val flows = mutableListOf<Thread>()
+        // Ein zweiter, nicht benutzter Weg wird bewusst nicht per C2D_DISC abgemeldet: Direktweg und
+        // Relay tragen dieselbe cid/did, die Abmeldung könnte auch den gewählten Weg beenden.
         // Die Kamera meldet sich für den direkten Weg selbst (D2C_T); dafür gleich lauschen.
         val mapWaiter = addWaiter { packet, from ->
             val xml = packet.xml
@@ -329,9 +332,11 @@ internal class P2pDiscovery(
                 if (receiving.get()) Log.w(TAG, "Empfang beendet: ${e.message}")
                 return
             }
+            // Jedes fremde oder kaputte Paket nur verwerfen, auch bei einer RuntimeException:
+            // der Socket ist unverbunden, im Heimnetz kann ihn jedes Gerät erreichen.
             val decoded = try {
                 BcUdp.decode(buffer, packet.length) as? BcUdp.Discovery ?: continue
-            } catch (_: IOException) {
+            } catch (_: Exception) {
                 continue
             }
             val from = packet.socketAddress as InetSocketAddress

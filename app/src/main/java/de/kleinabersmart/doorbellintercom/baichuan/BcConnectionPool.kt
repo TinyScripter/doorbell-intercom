@@ -29,7 +29,20 @@ object BcConnectionPool {
     private const val TAG = "BcConnectionPool"
     private const val LINGER_MS = 15_000L
 
-    private data class Key(val host: String, val port: Int, val username: String, val password: String, val uid: String)
+    internal data class Key(val host: String, val port: Int, val username: String, val password: String, val uid: String) {
+        /**
+         * Dieselbe Kamera mit denselben Zugangsdaten. Eine leere UID passt zu jeder: Die UID wird oft
+         * erst über die bestehende Verbindung gelernt (siehe [acquire]); danach soll die nächste
+         * Anfrage, nun mit UID, dieselbe Verbindung nutzen statt eine zweite aufzubauen.
+         */
+        fun matches(other: Key): Boolean =
+            host == other.host && port == other.port && username == other.username && password == other.password &&
+                (uid == other.uid || uid.isBlank() || other.uid.isBlank())
+
+        companion object {
+            fun of(access: CameraAccess) = Key(access.host, access.port, access.username, access.password, access.uid)
+        }
+    }
 
     private class Entry(val key: Key, val connection: BcConnection, val route: CameraRoute) {
         var leases = 0
@@ -61,7 +74,7 @@ object BcConnectionPool {
      */
     fun acquire(access: CameraAccess, onUidLearned: ((String) -> Unit)? = null): Lease {
         if (!access.isConfigured) throw IOException("Kamera nicht eingerichtet")
-        val key = Key(access.host, access.port, access.username, access.password, access.uid)
+        val key = Key.of(access)
         // Wer gleichzeitig dieselbe Kamera braucht, wartet hier, statt eine zweite Verbindung aufzubauen.
         synchronized(connectLock) {
             synchronized(lock) { reuse(key, access)?.let { return it } }
@@ -91,7 +104,8 @@ object BcConnectionPool {
                 val lease = acquire(access, onUidLearned)
                 Log.d(TAG, "Vorgewärmt (${lease.route}), halte ${holdMs / 1000} s")
                 timer.schedule({ lease.close() }, holdMs, TimeUnit.MILLISECONDS)
-            } catch (e: IOException) {
+            } catch (e: Exception) {
+                // Nur ein Vorgriff: auch ein unerwarteter Fehler darf hier nicht die App beenden.
                 Log.w(TAG, "Vorwärmen fehlgeschlagen: ${e.message}")
             }
         }, "BcPrewarm").apply { isDaemon = true; start() }
@@ -100,7 +114,7 @@ object BcConnectionPool {
     /** Unter [lock]. */
     private fun reuse(key: Key, access: CameraAccess): Lease? {
         val entry = current ?: return null
-        if (entry.key != key || !entry.connection.isOpen) return null
+        if (!entry.key.matches(key) || !entry.connection.isOpen) return null
         // P2P inzwischen ausgeschaltet (oder nur noch direkt erlaubt): nicht weiter über Reolink.
         if (entry.route.isP2p && !access.canUseP2p) return null
         if (entry.route == CameraRoute.P2P_RELAY && !access.p2pAllowRelay) return null
@@ -141,7 +155,8 @@ object BcConnectionPool {
                     Log.i(TAG, "UID der Kamera gelesen (${it.length} Zeichen)")
                     onUidLearned(it)
                 }
-            } catch (e: IOException) {
+            } catch (e: Exception) {
+                // Hintergrund-Thread ohne Aufrufer: nichts davon soll die App beenden.
                 Log.w(TAG, "UID nicht lesbar: ${e.message}")
             }
         }, "BcUid").apply { isDaemon = true; start() }

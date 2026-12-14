@@ -55,6 +55,9 @@ class MqttClientWrapper(
     @Volatile
     private var everConnected = false
 
+    /** Zählt die Verbindungen; ein geplanter Abo-Versuch gilt nur für die Verbindung, in der er geplant wurde. */
+    private val connectionCount = AtomicInteger(0)
+
     fun connect(topic: String) {
         val builder = MqttClient.builder()
             .useMqttVersion5()
@@ -80,7 +83,7 @@ class MqttClientWrapper(
                 everConnected = true
                 failedAttempts.set(0)
                 onConnectionChanged(true)
-                subscribe(topic)
+                subscribe(topic, connectionCount.incrementAndGet(), attempt = 1)
             }
             // Fehlgeschlagene connect()-Aufrufe behandelt attemptConnect; hier nur
             // Abbrüche einer bereits bestehenden Verbindung.
@@ -144,7 +147,12 @@ class MqttClientWrapper(
         )
     }
 
-    private fun subscribe(topic: String) {
+    /**
+     * Abonniert [topic] für die Verbindung Nr. [connection]. Schlägt das fehl, bleibt die Verbindung
+     * zwar stehen, es käme aber kein Klingeln an: mit wachsendem Abstand erneut versuchen, solange
+     * diese Verbindung besteht (eine neue abonniert ohnehin selbst).
+     */
+    private fun subscribe(topic: String, connection: Int, attempt: Int) {
         client?.subscribeWith()
             ?.topicFilter(topic)
             ?.qos(MqttQos.AT_LEAST_ONCE)
@@ -160,11 +168,24 @@ class MqttClientWrapper(
             }
             ?.send()
             ?.whenComplete { _, throwable ->
-                if (throwable != null) {
-                    Log.w(TAG, "Abonnieren von $topic fehlgeschlagen", throwable)
-                    onConnectFailed(
-                        context.getString(R.string.service_mqtt_subscribe_failed, throwable.message),
-                        null
+                if (stopped || connection != connectionCount.get()) return@whenComplete
+                if (throwable == null) {
+                    // Nach einem Fehlschlag stand dort die Fehlermeldung.
+                    if (attempt > 1) onConnectionChanged(true)
+                    return@whenComplete
+                }
+                val delay = retryDelaySeconds(attempt)
+                Log.w(TAG, "Abonnieren von $topic fehlgeschlagen (Versuch $attempt), neuer Versuch in $delay s", throwable)
+                onConnectFailed(context.getString(R.string.service_mqtt_subscribe_failed, throwable.message), delay)
+                runCatching {
+                    retryExecutor.schedule(
+                        {
+                            if (!stopped && connected && connection == connectionCount.get()) {
+                                subscribe(topic, connection, attempt + 1)
+                            }
+                        },
+                        delay,
+                        TimeUnit.SECONDS
                     )
                 }
             }

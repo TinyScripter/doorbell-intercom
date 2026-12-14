@@ -45,9 +45,12 @@ object WireGuardTunnel {
 
     /**
      * Notbremse: wird die App während des Anrufs vom System beendet, würde der Tunnel
-     * sonst dauerhaft offen bleiben. Der Alarm schickt das Trennen dann von selbst.
+     * sonst dauerhaft offen bleiben. Der Alarm geht an die App selbst ([onSafetyAlarm]): Läuft
+     * der Prozess noch und braucht ein Bildschirm den Tunnel, wird er nur verschoben; sonst
+     * (Prozess war beendet, also keine Besitzer) wird getrennt.
      */
     private const val SAFETY_DISCONNECT_MS = 15 * 60_000L
+    private const val EXTRA_SAFETY_TUNNEL = "de.kleinabersmart.doorbellintercom.extra.VPN_TUNNEL"
 
     @Volatile
     private var startedByApp = false
@@ -133,9 +136,32 @@ object WireGuardTunnel {
 
     private fun safetyIntent(context: Context, tunnel: String): PendingIntent =
         PendingIntent.getBroadcast(
-            context, 0, tunnelIntent(ACTION_TUNNEL_DOWN, tunnel),
+            context, 0,
+            Intent(context, CallActionReceiver::class.java)
+                .setAction(CallActionReceiver.ACTION_VPN_SAFETY_DISCONNECT)
+                .putExtra(EXTRA_SAFETY_TUNNEL, tunnel),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+
+    /**
+     * Der Notbremse-Alarm ist fällig (über CallActionReceiver). Brauchen Bildschirme in diesem
+     * Prozess den Tunnel noch, wird er nur neu gestellt – der Tunnel gehört dann (wieder) dieser
+     * App, auch wenn ihn ein inzwischen beendeter Prozess aufgebaut hat. Sonst wird getrennt.
+     */
+    @Synchronized
+    fun onSafetyAlarm(context: Context, intent: Intent) {
+        val tunnel = intent.getStringExtra(EXTRA_SAFETY_TUNNEL) ?: AppConfig(context).wireguardTunnel
+        if (tunnel.isBlank()) return
+        if (owners.isNotEmpty()) {
+            Log.i(TAG, "Tunnel \"$tunnel\" noch in Gebrauch – Notbremse verschoben")
+            startedByApp = true
+            scheduleSafetyDisconnect(context, tunnel)
+            return
+        }
+        startedByApp = false
+        context.sendBroadcast(tunnelIntent(ACTION_TUNNEL_DOWN, tunnel))
+        Log.i(TAG, "Tunnel \"$tunnel\" per Notbremse getrennt")
+    }
 
     private fun scheduleSafetyDisconnect(context: Context, tunnel: String) {
         context.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(

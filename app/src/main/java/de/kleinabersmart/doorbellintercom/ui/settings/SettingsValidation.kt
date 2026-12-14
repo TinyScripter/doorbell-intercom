@@ -32,16 +32,42 @@ object SettingsValidation {
     }
 
     /**
+     * Host zum Speichern: ohne Leerzeichen am Rand und IPv6 ohne eckige Klammern – die setzt
+     * AppConfig.urlHost erst beim Bau einer URL; für Sockets stören sie.
+     */
+    fun normalizeHost(text: String): String = text.trim().removeSurrounding("[", "]")
+
+    /** Wie [parsePort]: leer bleibt leer, ungültig = [current], sonst der normalisierte Host. */
+    fun parseHost(text: String, current: String): String {
+        if (text.isBlank()) return ""
+        if (hostError(text) != null) return current
+        return normalizeHost(text)
+    }
+
+    /** Wie [parsePort]: leer bleibt leer, ungültig = [current], sonst die Adresse ohne Leerzeichen am Rand. */
+    fun parseUrl(text: String, current: String): String {
+        if (text.isBlank()) return ""
+        if (urlError(text) != null) return current
+        return text.trim()
+    }
+
+    /**
      * Nur IP-Adresse oder Hostname: kein Schema (http://), kein Port und kein Pfad, keine
-     * Leerzeichen. IPv6-Adressen (mehrere Doppelpunkte) sind erlaubt.
+     * Leerzeichen. IPv6-Adressen (mehrere Doppelpunkte, auch in eckigen Klammern) sind erlaubt,
+     * aber kein Port hinter der Klammer ("[fe80::1]:9000").
      */
     @StringRes
     fun hostError(text: String): Int? {
         val host = text.trim()
         if (host.isEmpty()) return null
+        val bracketed = host.startsWith('[') && host.endsWith(']')
+        val bare = if (bracketed) host.substring(1, host.length - 1) else host
         val invalid = "://" in host ||
-            host.any { it == '/' || it == '@' || it.isWhitespace() } ||
-            host.count { it == ':' } == 1
+            bare.isEmpty() ||
+            bare.any { it == '/' || it == '@' || it == '[' || it == ']' || it.isWhitespace() } ||
+            bare.count { it == ':' } == 1 ||
+            // Klammern nur um IPv6-Adressen.
+            (bracketed && ':' !in bare)
         return if (invalid) R.string.error_host_invalid else null
     }
 
@@ -56,6 +82,9 @@ object SettingsValidation {
             return R.string.error_url_invalid
         }
         val scheme = uri.scheme?.lowercase()
-        return if ((scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()) null else R.string.error_url_invalid
+        // uri.host ist bei Hostnamen mit Unterstrich (home_assistant) null, obwohl der Aufruf
+        // funktioniert; dann zählt, dass überhaupt ein Host (Authority ohne Port) dasteht.
+        val host = uri.host ?: uri.rawAuthority?.substringAfterLast('@')?.substringBefore(':')
+        return if ((scheme == "http" || scheme == "https") && !host.isNullOrBlank()) null else R.string.error_url_invalid
     }
 }

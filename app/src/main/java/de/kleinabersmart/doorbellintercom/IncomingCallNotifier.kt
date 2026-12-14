@@ -34,6 +34,8 @@ object IncomingCallNotifier {
     private const val NOT_REACHABLE_NOTIFICATION_ID = 4
     private const val CHANNEL_ID_MISSED = "doorbell_missed"
     private const val MISSED_NOTIFICATION_ID = 5
+    private const val CHANNEL_ID_ONGOING = "doorbell_ongoing_call"
+    private const val ONGOING_NOTIFICATION_ID = 6
 
     /**
      * Das Ende des Klingelns bestimmt CallController. Das System-Timeout ist nur der Rückfall,
@@ -47,6 +49,7 @@ object IncomingCallNotifier {
     private const val REQUEST_OPEN = 0
     private const val REQUEST_ACCEPT = 1
     private const val REQUEST_MISSED = 2
+    private const val REQUEST_ONGOING = 3
 
     /** Größe des runden Bilds im CallStyle; größer zeigt das System ohnehin nicht. */
     private const val CALLER_ICON_PX = 256
@@ -61,6 +64,48 @@ object IncomingCallNotifier {
 
     fun cancelRinging(context: Context) {
         context.getSystemService(NotificationManager::class.java).cancel(CALL_NOTIFICATION_ID)
+    }
+
+    /**
+     * Laufendes Gespräch: der Klingelbildschirm ist nicht in den zuletzt genutzten Apps, und die
+     * Klingel-Benachrichtigung verschwindet mit dem Annehmen. Ohne diese Meldung führte nach "Home"
+     * (oder Annehmen über Uhr/Headset) kein Weg zurück, und Gespräch samt VPN liefen unbemerkt weiter.
+     * Tippen öffnet den Klingelbildschirm, "Auflegen" beendet das Gespräch. Kein CallStyle: der
+     * verlangt einen Vordergrunddienst oder Full-Screen-Intent.
+     */
+    fun showOngoing(context: Context) {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_ID_ONGOING,
+                context.getString(R.string.channel_ongoing_call),
+                NotificationManager.IMPORTANCE_LOW
+            )
+        )
+        val openCallScreen = PendingIntent.getActivity(
+            context, REQUEST_ONGOING, callScreenIntent(context, accept = false),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID_ONGOING)
+            .setSmallIcon(android.R.drawable.sym_action_call)
+            .setContentTitle(context.getString(R.string.ongoing_call_title))
+            .setContentText(context.getString(R.string.ongoing_call_text))
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setOngoing(true)
+            .setUsesChronometer(true)
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
+            .setContentIntent(openCallScreen)
+            .addAction(
+                0, context.getString(R.string.btn_hang_up),
+                CallActionReceiver.pendingIntent(context, CallActionReceiver.ACTION_HANG_UP)
+            )
+            .build()
+        manager.notify(ONGOING_NOTIFICATION_ID, notification)
+    }
+
+    fun cancelOngoing(context: Context) {
+        context.getSystemService(NotificationManager::class.java).cancel(ONGOING_NOTIFICATION_ID)
     }
 
     /**
@@ -92,10 +137,14 @@ object IncomingCallNotifier {
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setFullScreenIntent(openPendingIntent, true)
             .setContentIntent(openPendingIntent)
-            // Wegwischen (auch auf der gekoppelten Uhr) gilt als Ablehnen.
-            .setDeleteIntent(declinePendingIntent)
-            .setAutoCancel(true)
+            // Wegwischen (auch auf der gekoppelten Uhr) gilt als Ablehnen. Das System-Timeout schickt
+            // denselben Delete-Intent; CallController wertet es nach Ablauf der Klingeldauer als verpasst.
+            .setDeleteIntent(CallActionReceiver.pendingIntent(context, CallActionReceiver.ACTION_DISMISS))
+            // Kein AutoCancel: Antippen öffnet nur den Klingelbildschirm. Die Meldung muss bleiben,
+            // solange es klingelt (Weg zurück nach „Home“, „Tür öffnen“ auf der Uhr); sie endet
+            // mit Annehmen, Ablehnen oder Ablauf über CallController.
             // Das Nachreichen des Vorschaubilds soll weder erneut aufpoppen noch den Klingelbildschirm neu öffnen.
+            // Ein neues Klingeln entfernt die Meldung vorher (CallController.startRinging) und alarmiert so erneut.
             .setOnlyAlertOnce(true)
             .setTimeoutAfter(timeoutMs)
 

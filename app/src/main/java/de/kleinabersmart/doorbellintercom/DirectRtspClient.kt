@@ -30,12 +30,17 @@ import androidx.media3.ui.PlayerView
  * Der Ton läuft über eine eigene RTSP-Verbindung (Sub-Stream, nur die Tonspur
  * wird abgespielt): In einem gemeinsamen Player wartet der Ton auf das Bild, das
  * bei der Klingel rund 0,4 s später ankommt – das verlängert die Verzögerung beim
- * Gegensprechen und damit das Echo. Lehnt die Kamera die zweite Verbindung ab,
- * läuft der Ton wie früher über die Video-Verbindung.
+ * Gegensprechen und damit das Echo. Scheitert die zweite Verbindung (z. B. von der Kamera
+ * abgelehnt), läuft der Ton bis zum nächsten Neuaufbau über die Video-Verbindung; dauerhaft
+ * nur, wenn ihr Ton nicht abspielbar ist (siehe [isFormatError]).
  *
  * Bei einem Live-Stream entspricht der Pufferinhalt der Verzögerung zum Live-Bild.
  * Wächst er (z. B. nach einem Aussetzer), spielt der Player etwas schneller ab,
  * bis er wieder beim Startpuffer angekommen ist (siehe catchUp).
+ *
+ * Bricht die Verbindung ab (Fehler des Video-Players oder Ende eines der Streams, z. B. WLAN-Aussetzer
+ * oder Neustart der Kamera), wird mit wachsenden Pausen ([RETRY_FIRST_MS] bis [RETRY_MAX_MS])
+ * neu verbunden, bis [stop] kommt; ExoPlayer selbst bleibt nach einem Fehler stehen.
  */
 @OptIn(UnstableApi::class) // DefaultLoadControl, RtspMediaSource, PlayerView-Einstellungen
 class DirectRtspClient(
@@ -59,11 +64,33 @@ class DirectRtspClient(
     private var audio: Stream? = null
     /** Player, der den Ton ausgibt: der eigene Audio-Player oder – als Rückfall – der Video-Player. */
     private val soundPlayer: ExoPlayer? get() = (audio ?: video)?.player
+    /** Eigene Ton-Verbindung versuchen; dauerhaft aus erst, wenn ihr Ton nicht abspielbar ist (Format). */
     private var separateAudio = true
+    /**
+     * Nur für den nächsten Aufbau Ton über die Video-Verbindung: die eigene Ton-Verbindung ist
+     * gescheitert, z. B. weil die Kamera keine zweite Verbindung annimmt – oder nur kurz das WLAN
+     * weg war. Ein späterer Neuaufbau versucht es deshalb wieder mit eigener Verbindung.
+     */
+    private var audioViaVideoOnce = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var catchUpTicks = 0
     private var ducked = false
     private var voiceCall = false
+    /** Fokus selbst statt über ExoPlayer: der würde Musik anderer Apps dauerhaft beenden (AUDIOFOCUS_GAIN). */
+    private val audioFocus = LiveAudioFocus(context) { mainHandler.post(::applyVolume) }
+
+    /** Zwischen [start] und [stop]; danach keine Rückrufe und kein Neuaufbau mehr. */
+    private var active = false
+    /** [onConnected] für den aktuellen (Neu-)Aufbau schon gemeldet. */
+    private var connectedReported = false
+    private var retryDelayMs = RETRY_FIRST_MS
+
+    private val reconnectRunnable = Runnable {
+        if (!active) return@Runnable
+        Log.d(TAG, "Verbinde neu")
+        releasePlayers()
+        startPlayers()
+    }
 
     /** Reolink: Sub-Stream statt Main-Stream – die Kamera schickt das Video auch hier mit. */
     private val audioUrl = rtspUrl.substringBeforeLast('/') + "/" +
@@ -83,10 +110,19 @@ class DirectRtspClient(
     }
 
     override fun start() {
+        active = true
+        retryDelayMs = RETRY_FIRST_MS
+        startPlayers()
+    }
+
+    private fun startPlayers() {
+        connectedReported = false
+        val useSeparateAudio = separateAudio && !audioViaVideoOnce
+        audioViaVideoOnce = false
         val videoPlayer = buildPlayer()
         val videoStream = Stream(videoPlayer, "Video", maxOf(startBufferMs.toLong(), MIN_VIDEO_TARGET_BUFFER_MS))
         video = videoStream
-        if (separateAudio) videoPlayer.disableTrackType(C.TRACK_TYPE_AUDIO)
+        if (useSeparateAudio) videoPlayer.disableTrackType(C.TRACK_TYPE_AUDIO)
 
         playerView.useController = false
         playerView.resizeMode = if (keepAspectRatio) {
@@ -99,36 +135,59 @@ class DirectRtspClient(
         videoPlayer.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 countStall(videoStream, state)
-                if (state == Player.STATE_READY) {
-                    mainHandler.post { onConnected() }
+                when (state) {
+                    // Nur der erste READY je (Neu-)Aufbau: kurze BUFFERING-Phasen sind bei RTSP
+                    // ständig, und jedes READY würde sonst die Statuszeile überschreiben.
+                    Player.STATE_READY -> mainHandler.post {
+                        if (!active || video !== videoStream || connectedReported) return@post
+                        connectedReported = true
+                        retryDelayMs = RETRY_FIRST_MS
+                        onConnected()
+                    }
+                    // Ein Live-Stream endet nur, wenn die Kamera die Sitzung beendet.
+                    Player.STATE_ENDED -> mainHandler.post {
+                        if (active && video === videoStream) scheduleReconnect()
+                    }
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 mainHandler.post {
+                    if (!active || video !== videoStream) return@post
                     onError(context.getString(R.string.status_rtsp_error, error.errorCodeName, error.message))
+                    scheduleReconnect()
                 }
             }
         })
         videoPlayer.play(rtspUrl)
 
-        if (separateAudio) {
+        if (useSeparateAudio) {
             val audioPlayer = buildPlayer()
             val audioStream = Stream(audioPlayer, "Ton", maxOf(startBufferMs.toLong(), MIN_AUDIO_TARGET_BUFFER_MS))
             audio = audioStream
             audioPlayer.disableTrackType(C.TRACK_TYPE_VIDEO)
             audioPlayer.addListener(object : Player.Listener {
-                override fun onPlaybackStateChanged(state: Int) = countStall(audioStream, state)
+                override fun onPlaybackStateChanged(state: Int) {
+                    countStall(audioStream, state)
+                    // Wie beim Video: Die Kamera hat die Ton-Sitzung beendet, also neu verbinden.
+                    if (state == Player.STATE_ENDED) mainHandler.post {
+                        if (active && audio === audioStream) scheduleReconnect()
+                    }
+                }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    Log.w(TAG, "Eigene Ton-Verbindung fehlgeschlagen (${error.errorCodeName}), " +
-                        "Ton wieder über die Video-Verbindung", error)
+                    val permanent = isFormatError(error.errorCode)
+                    Log.w(TAG, "Eigene Ton-Verbindung fehlgeschlagen (${error.errorCodeName}), Ton " +
+                        if (permanent) "ab jetzt über die Video-Verbindung" else "vorerst über die Video-Verbindung", error)
                     // Nicht im Listener des Players freigeben, der gerade meldet.
                     mainHandler.post {
-                        if (audio !== audioStream) return@post
-                        separateAudio = false
-                        stop()
-                        start()
+                        if (!active || audio !== audioStream) return@post
+                        if (permanent) separateAudio = false else audioViaVideoOnce = true
+                        // Sofort neu aufbauen; ein schon geplanter Neuaufbau (Video ebenfalls weg)
+                        // würde sonst den neuen Aufbau gleich wieder abreißen.
+                        mainHandler.removeCallbacks(reconnectRunnable)
+                        releasePlayers()
+                        startPlayers()
                     }
                 }
             })
@@ -139,8 +198,16 @@ class DirectRtspClient(
         // Klingelbildschirm, bevor der Anruf angenommen wurde).
         applyVolume()
         applyAudioAttributes()
-        Log.d(TAG, if (separateAudio) "Ton über eigene Verbindung: ${audioUrl.substringAfterLast('/')}" else "Ton über die Video-Verbindung")
+        Log.d(TAG, if (useSeparateAudio) "Ton über eigene Verbindung: ${audioUrl.substringAfterLast('/')}" else "Ton über die Video-Verbindung")
         mainHandler.postDelayed(catchUpRunnable, CATCH_UP_INTERVAL_MS)
+    }
+
+    /** Neuaufbau nach [retryDelayMs]; die Pause wächst bis zum nächsten gelungenen Aufbau. */
+    private fun scheduleReconnect() {
+        mainHandler.removeCallbacks(reconnectRunnable)
+        Log.w(TAG, "Verbindung verloren, neuer Versuch in $retryDelayMs ms")
+        mainHandler.postDelayed(reconnectRunnable, retryDelayMs)
+        retryDelayMs = (retryDelayMs * 2).coerceAtMost(RETRY_MAX_MS)
     }
 
     private fun buildPlayer(): ExoPlayer {
@@ -276,13 +343,16 @@ class DirectRtspClient(
         } else {
             AudioAttributes.DEFAULT
         }
-        // Den Audio-Fokus verwaltet beim Anruf das System.
+        // Den Audio-Fokus verwaltet beim Anruf das System, sonst LiveAudioFocus (über applyVolume).
         soundPlayer?.setAudioAttributes(attributes, /* handleAudioFocus = */ false)
+        applyVolume()
     }
 
     private fun applyVolume() {
+        // Nur hier und in applyAudioAttributes ändert sich, ob der Ton als Medium zu hören ist.
+        audioFocus.update(active && !muted && !voiceCall)
         soundPlayer?.volume = when {
-            muted -> 0f
+            muted || audioFocus.lost -> 0f
             ducked -> DUCKED_VOLUME
             else -> 1f
         }
@@ -297,9 +367,17 @@ class DirectRtspClient(
     }
 
     override fun stop() {
-        mainHandler.removeCallbacks(catchUpRunnable)
+        active = false
+        mainHandler.removeCallbacks(reconnectRunnable)
         mainHandler.removeCallbacks(unduckRunnable)
         ducked = false
+        audioFocus.update(audible = false)
+        releasePlayers()
+    }
+
+    /** Gibt die Player frei; Zustände wie Stummschaltung und Tonart bleiben für den Neuaufbau. */
+    private fun releasePlayers() {
+        mainHandler.removeCallbacks(catchUpRunnable)
         playerView.player = null
         video?.player?.release()
         audio?.player?.release()
@@ -321,7 +399,18 @@ class DirectRtspClient(
             else -> currentSpeed
         }
 
+        /**
+         * Fehler, der sich durch einen neuen Versuch nicht behebt: Ton nicht lesbar, nicht
+         * dekodierbar oder nicht abspielbar (PlaybackException 3xxx–5xxx). Netzwerk- und
+         * Verbindungsfehler (2xxx, z. B. WLAN-Aussetzer oder abgelehnte zweite Verbindung) zählen nicht.
+         */
+        internal fun isFormatError(errorCode: Int): Boolean =
+            errorCode >= PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED &&
+                errorCode < PlaybackException.ERROR_CODE_DRM_UNSPECIFIED
+
         private const val TAG = "DirectRtspClient"
+        private const val RETRY_FIRST_MS = 2_000L
+        private const val RETRY_MAX_MS = 15_000L
         private const val LOAD_BUFFER_MS = 5000
         private const val CATCH_UP_INTERVAL_MS = 500L
         private const val AUDIO_TRACK_BUFFER_US = 100_000

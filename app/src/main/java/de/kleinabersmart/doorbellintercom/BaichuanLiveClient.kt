@@ -13,17 +13,21 @@ import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import de.kleinabersmart.doorbellintercom.baichuan.BaichuanApiError
 import de.kleinabersmart.doorbellintercom.baichuan.BaichuanAuthError
 import de.kleinabersmart.doorbellintercom.baichuan.BaichuanVideoStream
 import de.kleinabersmart.doorbellintercom.baichuan.BcAudioPlayer
+import de.kleinabersmart.doorbellintercom.baichuan.BcConnection
 import de.kleinabersmart.doorbellintercom.baichuan.BcConnectionPool
 import de.kleinabersmart.doorbellintercom.baichuan.BcMedia
 import de.kleinabersmart.doorbellintercom.baichuan.BcVideoRenderer
 import de.kleinabersmart.doorbellintercom.baichuan.CameraAccess
 import de.kleinabersmart.doorbellintercom.baichuan.CameraRoute
-import java.util.concurrent.Executors
+import java.io.IOException
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 /**
@@ -33,7 +37,8 @@ import java.util.concurrent.TimeUnit
  *
  * Über P2P läuft immer der Sub-Stream (wenig Bandbreite über das Relay). Reißt die Verbindung ab
  * oder kommen [STALL_TIMEOUT_MS] lang keine Daten (z. B. Wechsel WLAN ↔ Mobilfunk), wird neu
- * verbunden – dabei wählt der Pool den Weg neu.
+ * verbunden – dabei wählt der Pool den Weg neu. Lebt die Verbindung noch (sie wird mit
+ * Gegensprechen und Standbild geteilt), wird nur das Live-Bild neu angefordert.
  *
  * Der PlayerView bleibt ohne Player; Seitenverhältnis und Abdeckung (Shutter) setzt diese Klasse
  * selbst, Zoom (PinchZoomController) arbeitet unverändert auf der TextureView.
@@ -41,7 +46,8 @@ import java.util.concurrent.TimeUnit
 @OptIn(UnstableApi::class) // PlayerView.videoSurfaceView
 class BaichuanLiveClient(
     private val context: Context,
-    private val access: CameraAccess,
+    /** Mit der UID ergänzt, sobald der Pool sie lernt – so ist danach auch P2P als Ausweg möglich. */
+    @Volatile private var access: CameraAccess,
     /** Im Heimnetz; über P2P immer SUB. */
     private val preferredStream: BaichuanVideoStream.Stream,
     private val playerView: PlayerView,
@@ -58,11 +64,25 @@ class BaichuanLiveClient(
 ) : LiveStream {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    /** Verbindungsaufbau und -abbau blockieren; nacheinander auf einem eigenen Thread. */
+    /**
+     * Verbindungsaufbau und -abbau blockieren; nacheinander auf einem eigenen Thread. Die
+     * Shutdown-Policies bleiben auf dem Standard, damit der Abbau aus [stop] sicher läuft (auf
+     * älteren Laufzeiten verwirft `executeExistingDelayedTasksAfterShutdownPolicy = false` auch ihn).
+     * Stattdessen bricht [stop] den geplanten Neuversuch gezielt ab; die Stall-Prüfung endet als
+     * periodische Aufgabe mit dem Shutdown. So endet der Thread gleich nach dem Abbau.
+     */
     private val worker: ScheduledExecutorService =
-        Executors.newSingleThreadScheduledExecutor { Thread(it, "BaichuanLive") }
-    private val audio = BcAudioPlayer(muted)
-    private val video = BcVideoRenderer(jitterBufferMs * 1000L) { w, h -> mainHandler.post { applyVideoSize(w, h) } }
+        ScheduledThreadPoolExecutor(1) { Thread(it, "BaichuanLive") }.apply {
+            removeOnCancelPolicy = true
+        }
+    /** Geplanter Neuversuch, damit [stop] ihn abbrechen kann. */
+    @Volatile private var retryFuture: ScheduledFuture<*>? = null
+    private val audio = BcAudioPlayer(muted, context)
+    private val video = BcVideoRenderer(
+        jitterUs = jitterBufferMs * 1000L,
+        onVideoSize = { w, h -> mainHandler.post { applyVideoSize(w, h) } },
+        onDecoderFailed = { postError(context.getString(R.string.status_video_decoder_failed)) }
+    )
 
     // Nur auf dem Worker-Thread.
     private var lease: BcConnectionPool.Lease? = null
@@ -71,6 +91,8 @@ class BaichuanLiveClient(
     @Volatile private var generation = 0
     private var retryDelayMs = RETRY_FIRST_MS
     @Volatile private var lastMediaAt = 0L
+    /** Seit dem letzten [connect] kamen Daten; erst dann gilt der Aufbau als gelungen (Pausen zurücksetzen). */
+    @Volatile private var mediaReceived = false
     @Volatile private var route: CameraRoute? = null
 
     @Volatile private var stopped = false
@@ -117,7 +139,7 @@ class BaichuanLiveClient(
         val view = textureView
         if (view == null) {
             // view_live_player.xml legt surface_type="texture_view" fest.
-            onError(context.getString(R.string.status_baichuan_failed, "keine TextureView"))
+            onError(context.getString(R.string.status_baichuan_failed, "TextureView"))
             return
         }
         view.surfaceTextureListener = surfaceListener
@@ -133,7 +155,10 @@ class BaichuanLiveClient(
         if (stopped) return
         val myGeneration = ++generation
         try {
-            val acquired = BcConnectionPool.acquire(access, onUidLearned)
+            val acquired = BcConnectionPool.acquire(access) { uid ->
+                access = access.copy(uid = uid)
+                onUidLearned?.invoke(uid)
+            }
             lease = acquired
             if (stopped) return
             route = acquired.route
@@ -155,8 +180,8 @@ class BaichuanLiveClient(
             )
             videoStream = started
             lastMediaAt = SystemClock.elapsedRealtime()
+            mediaReceived = false
             started.start()
-            retryDelayMs = RETRY_FIRST_MS
             Log.d(TAG, "Live-Bild ${stream.xmlName} über ${acquired.route} (${acquired.connection.description})")
             // Nach einem Neuaufbau ist das Bild schon sichtbar; Status trotzdem aktualisieren.
             if (firstFrameShown) mainHandler.post { if (!stopped) onConnected(acquired.route) }
@@ -172,12 +197,22 @@ class BaichuanLiveClient(
         }
     }
 
-    /** Auf dem Worker: alte Verbindung aufgeben und sofort neu aufbauen (scheitert das, mit Pausen). */
+    /**
+     * Auf dem Worker: alte Verbindung aufgeben und neu aufbauen. Lief das Bild, sofort; endete der
+     * Stream, bevor Daten kamen (z. B. Kamera nimmt an und legt gleich wieder auf), mit wachsenden
+     * Pausen – sonst entstünde eine Schleife aus Anmeldungen im Takt von Millisekunden.
+     */
     private fun reconnect() {
         if (stopped) return
+        val hadMedia = mediaReceived
         teardown()
         mainHandler.post { if (!stopped) onReconnecting() }
-        connect()
+        if (hadMedia) {
+            retryDelayMs = RETRY_FIRST_MS
+            connect()
+        } else {
+            scheduleRetry()
+        }
     }
 
     private fun scheduleRetry() {
@@ -185,7 +220,7 @@ class BaichuanLiveClient(
         val delay = retryDelayMs
         retryDelayMs = (retryDelayMs * 2).coerceAtMost(RETRY_MAX_MS)
         Log.d(TAG, "Neuer Versuch in $delay ms")
-        worker.schedule(::connect, delay, TimeUnit.MILLISECONDS)
+        retryFuture = worker.schedule(::connect, delay, TimeUnit.MILLISECONDS)
     }
 
     /** Auf dem Worker: Stream abmelden und die Verbindung zurückgeben. */
@@ -204,21 +239,52 @@ class BaichuanLiveClient(
     }
 
     /**
-     * Auf dem Worker. Kommen keine Daten mehr, ohne dass die Verbindung endet (z. B. das WLAN ist
-     * weg, TCP merkt es erst nach Minuten), die Verbindung schließen – das löst den Neuaufbau aus.
+     * Auf dem Worker. Kommen keine Bilddaten mehr, ohne dass die Verbindung endet: Antwortet die
+     * Kamera auf der Verbindung noch, ist nur der Stream stehen geblieben – dann nur ihn neu
+     * anfordern, damit ein laufendes Gegensprechen auf derselben Verbindung weiterläuft. Sonst ist
+     * die Verbindung tot (z. B. das WLAN ist weg, TCP merkt es erst nach Minuten) und wird
+     * geschlossen – das löst den Neuaufbau aus. Ist sie schon zu, ohne dass das Ende hier ankam
+     * (z. B. beim Beitreten zu einem gerade endenden geteilten Stream), selbst neu verbinden.
      */
     private fun checkStall() {
         val current = lease ?: return
         if (stopped || videoStream == null) return
         val silentFor = SystemClock.elapsedRealtime() - lastMediaAt
         if (silentFor < STALL_TIMEOUT_MS) return
-        Log.w(TAG, "Seit $silentFor ms keine Daten über ${current.route}, verbinde neu")
-        current.connection.close()
+        val connection = current.connection
+        if (!connection.isOpen) {
+            Log.w(TAG, "Seit $silentFor ms keine Daten, Verbindung über ${current.route} ist zu: verbinde neu")
+            reconnect()
+        } else if (isAlive(connection)) {
+            Log.w(TAG, "Seit $silentFor ms keine Bilddaten über ${current.route}, Verbindung lebt: fordere das Bild neu an")
+            // Der Kamera-Stream kann mit einem anderen Bildschirm geteilt sein: ihn für alle neu anfordern.
+            videoStream?.invalidate()
+            reconnect()
+        } else {
+            Log.w(TAG, "Seit $silentFor ms keine Daten über ${current.route}, verbinde neu")
+            connection.close()
+        }
+    }
+
+    /** Kam zuletzt etwas an oder beantwortet die Kamera eine kurze Anfrage (auch mit Fehlercode)? */
+    private fun isAlive(connection: BcConnection): Boolean {
+        if (connection.silentForMs < STALL_TIMEOUT_MS) return true
+        return try {
+            connection.request(CMD_PING, 0, "", timeoutMs = PING_TIMEOUT_MS)
+            true
+        } catch (_: BaichuanApiError) {
+            true
+        } catch (_: IOException) {
+            false
+        }
     }
 
     /** Auf dem Lese-Thread der Verbindung. */
     private fun onMedia(media: BcMedia) {
+        // Nach stop() sind Decoder und Ton schon angehalten, der Stream womöglich noch nicht abgemeldet.
+        if (stopped) return
         lastMediaAt = SystemClock.elapsedRealtime()
+        mediaReceived = true
         when (media) {
             is BcMedia.Video -> video.submit(media)
             is BcMedia.Info -> {
@@ -233,8 +299,10 @@ class BaichuanLiveClient(
 
     private fun attachSurface(texture: SurfaceTexture) {
         if (stopped) return
-        surface?.release()
+        // Erst den Decoder auf die neue Fläche umstellen (gibt ihn von der alten frei), dann die alte freigeben.
+        val old = surface
         surface = Surface(texture).also(video::setSurface)
+        old?.release()
     }
 
     private fun detachSurface() {
@@ -278,15 +346,15 @@ class BaichuanLiveClient(
         textureView?.let { if (it.surfaceTextureListener === surfaceListener) it.surfaceTextureListener = null }
         detachSurface()
         shutter?.visibility = View.VISIBLE
-        // Erst den Stream abmelden (wartet auf die Kamera), dann die Decoder anhalten.
-        worker.execute {
-            try {
-                teardown()
-            } finally {
-                video.stop()
-                audio.stop()
-            }
-        }
+        // Ein geplanter Neuversuch hielte den Thread bis zu RETRY_MAX_MS am Leben (er täte nichts mehr).
+        retryFuture?.cancel(false)
+        // Ton (samt Audio-Fokus) und Decoder sofort freigeben: Der Abbau auf dem Worker kann hinter
+        // einem langsamen Verbindungsaufbau warten (bis zu ~40 s über P2P). Medien, die bis dahin
+        // noch kommen, verwirft onMedia.
+        video.stop()
+        audio.stop()
+        // Stream abmelden (wartet auf die Kamera) und die Verbindung zurückgeben, sobald der Worker frei ist.
+        worker.execute(::teardown)
         worker.shutdown()
     }
 
@@ -299,5 +367,8 @@ class BaichuanLiveClient(
         const val STALL_TIMEOUT_MS = 6_000L
         const val RETRY_FIRST_MS = 2_000L
         const val RETRY_MAX_MS = 15_000L
+        /** UID-Abfrage (Kommando 114) als Lebenszeichen; jede Antwort, auch ein Fehlercode, genügt. */
+        const val CMD_PING = 114
+        const val PING_TIMEOUT_MS = 3_000L
     }
 }

@@ -1,5 +1,6 @@
 package de.kleinabersmart.doorbellintercom
 
+import android.app.Application
 import android.app.NotificationManager
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
@@ -20,9 +21,12 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowPowerManager
 import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
+import java.time.Instant
 
 /**
  * Ring log assertions use the German texts (device language "de"); the English ring log is
@@ -165,6 +169,84 @@ class CallControllerTest {
     }
 
     @Test
+    fun encryptedPush_withStaleTimestampId_isIgnored() {
+        val old = Instant.ofEpochMilli(System.currentTimeMillis() - CallController.MAX_RING_AGE_MS - 60_000).toString()
+
+        calls.onRing(old, source = RingSource.PUSH, rejectStale = true)
+
+        assertEquals(CallState.Idle, state)
+        assertTrue(config.ringLog.first().contains("ignoriert (zu alt:"))
+    }
+
+    @Test
+    fun staleCheck_onlyForEncryptedPushAndTimestampIds() {
+        val old = Instant.ofEpochMilli(System.currentTimeMillis() - CallController.MAX_RING_AGE_MS - 60_000).toString()
+        val fresh = Instant.ofEpochMilli(System.currentTimeMillis() - 30_000).toString()
+
+        // Fresh timestamp and non-timestamp IDs ring.
+        calls.onRing(fresh, source = RingSource.PUSH, rejectStale = true)
+        assertTrue(state is CallState.Ringing)
+        calls.onRing("ring-42", source = RingSource.PUSH, rejectStale = true)
+        assertEquals("ring-42", ringing.id)
+        // MQTT and unencrypted pushes are not checked.
+        calls.onRing(old, source = RingSource.MQTT)
+        assertEquals(CallController.normalizeRingId(old), ringing.id)
+    }
+
+    @Test
+    fun ringAgeMs() {
+        assertEquals(90_000L, CallController.ringAgeMs("2026-11-04T17:24:06Z", Instant.parse("2026-11-04T17:25:36Z").toEpochMilli()))
+        assertNull(CallController.ringAgeMs("ring-42"))
+    }
+
+    @Test
+    fun notificationDismissed_beforeEnd_declines() {
+        calls.onRing("A", source = RingSource.PUSH)
+
+        calls.onRingNotificationDismissed()
+
+        assertEquals(CallState.Idle, state)
+        assertTrue(config.ringLog.first().endsWith("Benachrichtigung  abgelehnt"))
+        assertFalse(MISSED_NOTIFICATION in notificationIds())
+    }
+
+    /** Das System-Timeout kam dem eigenen (z. B. im Tiefschlaf verspäteten) zuvor: verpasst, nicht abgelehnt. */
+    @Test
+    fun notificationDismissed_afterEnd_isMissed() {
+        calls.onRing("A", source = RingSource.PUSH)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(31))
+
+        calls.onRingNotificationDismissed()
+
+        assertEquals(CallState.Idle, state)
+        assertTrue(config.ringLog.first().endsWith("Push  verpasst"))
+        assertTrue(MISSED_NOTIFICATION in notificationIds())
+    }
+
+    @Test
+    fun wakeLock_heldWhileRinging_releasedOnAccept() {
+        calls.onRing("A", source = RingSource.PUSH)
+        val wakeLock = ShadowPowerManager.getLatestWakeLock()
+        assertTrue(wakeLock.isHeld)
+
+        calls.accept()
+
+        assertFalse(wakeLock.isHeld)
+    }
+
+    @Test
+    fun acceptFromSystem_opensCallScreenAndShowsOngoingNotice() {
+        calls.onRing("A", source = RingSource.PUSH)
+        val app = shadowOf(context as Application)
+        while (app.nextStartedActivity != null) Unit
+
+        assertTrue(calls.acceptFromSystem(ringing.seq))
+
+        assertEquals(IncomingCallActivity::class.java.name, app.nextStartedActivity?.component?.className)
+        assertTrue(ONGOING_NOTIFICATION in notificationIds())
+    }
+
+    @Test
     fun accept_withoutRinging_doesNothing() {
         assertFalse(calls.accept())
         assertEquals(CallState.Idle, state)
@@ -251,6 +333,34 @@ class CallControllerTest {
         calls.answeredElsewhere("A", answeredBy = "Pixel")
 
         assertEquals("B", ringing.id)
+    }
+
+    /** Push-Reihenfolge vertauscht: „angenommen“ kam vor dem Klingeln selbst. */
+    @Test
+    fun answeredElsewhere_beforeTheRing_suppressesItLater() {
+        calls.answeredElsewhere("2026-11-04T17:24:06.519261+00:00", answeredBy = "Pixel")
+
+        calls.onRing("2026-11-04T18:24:06.519261+01:00", source = RingSource.PUSH)
+        assertEquals(CallState.Idle, state)
+        assertFalse(CALL_NOTIFICATION in notificationIds())
+        assertTrue(config.ringLog.first(), config.ringLog.first().contains("Push  ignoriert (schon auf einem anderen Gerät angenommen, ID"))
+
+        // Dasselbe Klingeln über den zweiten Weg: Duplikat; ein anderes klingelt normal.
+        calls.onRing("2026-11-04T17:24:06.519261+00:00", source = RingSource.MQTT)
+        assertEquals(CallState.Idle, state)
+        calls.onRing("B", source = RingSource.PUSH)
+        assertEquals("B", ringing.id)
+    }
+
+    /** Prozess während des Klingelns beendet: dessen Meldung führte ins Leere. */
+    @Test
+    fun newController_removesOrphanedRingNotification() {
+        calls.onRing("A", source = RingSource.PUSH)
+        assertTrue(CALL_NOTIFICATION in notificationIds())
+
+        CallController(context, TestScope())
+
+        assertFalse(CALL_NOTIFICATION in notificationIds())
     }
 
     @Test
@@ -376,5 +486,6 @@ class CallControllerTest {
     private companion object {
         const val CALL_NOTIFICATION = 2
         const val MISSED_NOTIFICATION = 5
+        const val ONGOING_NOTIFICATION = 6
     }
 }

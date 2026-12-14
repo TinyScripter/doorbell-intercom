@@ -15,15 +15,26 @@ import java.util.concurrent.TimeUnit
  * Dekodiert die Video-Frames des Baichuan-Streams mit MediaCodec direkt auf eine [Surface] und
  * zeigt sie im Takt der Kamera-Zeitstempel (siehe [PlayoutClock]); [jitterUs] Verzögerung fangen
  * Schwankungen im Netz ab. Selbst takten ist nötig, weil eine TextureView die Render-Zeitstempel
- * von MediaCodec ignoriert und jeden Frame sofort zeigt.
+ * von MediaCodec ignoriert und jeden Frame sofort zeigt. Der Jitter-Puffer liegt dabei zum größten
+ * Teil komprimiert vor dem Decoder: Der hat nur wenige Ausgabepuffer, die für eine Sekunde
+ * Verzögerung nicht reichen; Frames gehen erst in den Decoder, wenn dort Platz ist oder sie bald fällig sind.
  *
  * Läuft auf einem eigenen Thread. Hängt die Wiedergabe hinterher (Decoder zu langsam, Netz-Stau),
  * wird bis zum nächsten I-Frame verworfen, statt eine wachsende Verzögerung mitzuschleppen.
+ *
+ * Wechselt der Stream (Neuaufbau über einen anderen Weg, z. B. Heimnetz → P2P und damit Haupt- →
+ * Sub-Stream), kann sich Codec (H.265/H.264) oder Bildgröße ändern: dann wird der Decoder mit dem
+ * nächsten I-Frame neu erstellt, statt ihm fremde Daten zu geben.
  */
 internal class BcVideoRenderer(
     jitterUs: Long,
     /** Neue Bildgröße (ohne Ränder), auf dem Decoder-Thread. */
-    private val onVideoSize: (width: Int, height: Int) -> Unit
+    private val onVideoSize: (width: Int, height: Int) -> Unit,
+    /**
+     * Der Decoder scheitert wiederholt, ohne ein Bild zu zeigen (z. B. Codec oder Auflösung vom
+     * Gerät nicht unterstützt); einmal je Fehlerserie, auf dem Decoder-Thread.
+     */
+    private val onDecoderFailed: () -> Unit = {}
 ) {
     private class Frame(val video: BcMedia.Video, val presentAtUs: Long)
 
@@ -40,8 +51,15 @@ internal class BcVideoRenderer(
     @Volatile private var waitForKeyFrame = true
     @Volatile private var running = false
     private var thread: Thread? = null
-    private var width = DEFAULT_WIDTH
-    private var height = DEFAULT_HEIGHT
+    // Vom Lese-Thread gesetzt (onInfo), vom Decoder-Thread gelesen.
+    @Volatile private var width = DEFAULT_WIDTH
+    @Volatile private var height = DEFAULT_HEIGHT
+    /** Womit der laufende Decoder konfiguriert wurde. */
+    private var configuredCodec: BcMedia.VideoCodec? = null
+    private var configuredWidth = 0
+    private var configuredHeight = 0
+    /** Decoder-Fehler seit dem letzten gezeigten Bild. */
+    private var failures = 0
     private var dropped = 0
     private var rendered = 0
     private var late = 0
@@ -67,6 +85,7 @@ internal class BcVideoRenderer(
             releaseCodec()
             this.surface = surface
             waitForKeyFrame = true
+            failures = 0
         }
     }
 
@@ -78,8 +97,9 @@ internal class BcVideoRenderer(
         }
     }
 
-    /** Vom Lese-Thread der Verbindung. */
+    /** Vom Lese-Thread der Verbindung; nach [stop] ohne Wirkung. */
     fun submit(video: BcMedia.Video) {
+        if (!running) return
         val now = SystemClock.elapsedRealtimeNanos() / 1000
         val frame = Frame(video, clock.schedule(video.microseconds, now))
         if (waitForKeyFrame && !video.keyFrame) {
@@ -100,9 +120,17 @@ internal class BcVideoRenderer(
         while (running) {
             val frame = pending ?: queue.poll(POLL_MS, TimeUnit.MILLISECONDS)
             pending = null
+            var holding = false
             synchronized(codecLock) {
                 try {
-                    if (frame != null && !feed(frame)) pending = frame
+                    if (frame != null) {
+                        if (!readyToFeed(frame)) {
+                            pending = frame
+                            holding = true
+                        } else if (!feed(frame)) {
+                            pending = frame
+                        }
+                    }
                     drain()
                     renderDue()
                     logStats()
@@ -112,13 +140,32 @@ internal class BcVideoRenderer(
                     releaseCodec()
                     pending = null
                     waitForKeyFrame = true
+                    if (++failures == MAX_FAILURES) onDecoderFailed()
                 }
             }
+            // Frame noch nicht fällig: kurz warten statt im Kreis zu laufen.
+            if (holding) Thread.sleep(POLL_MS)
         }
+    }
+
+    /**
+     * Unter [codecLock]. Ein Frame geht in den Decoder, solange dessen zurückgehaltene Bilder
+     * [MAX_HELD_OUTPUTS] nicht erreichen oder er bald gezeigt werden muss; sonst wartet er
+     * komprimiert in der Warteschlange (Teil des Jitter-Puffers).
+     */
+    private fun readyToFeed(frame: Frame): Boolean {
+        if (codec == null || decoded.size < MAX_HELD_OUTPUTS) return true
+        val now = SystemClock.elapsedRealtimeNanos() / 1000
+        return frame.presentAtUs - now <= FEED_LEAD_US
     }
 
     /** False, wenn der Decoder gerade keinen Eingabepuffer frei hat; der Frame bleibt dann liegen. */
     private fun feed(frame: Frame): Boolean {
+        if (codec != null && needsNewDecoder(frame.video)) {
+            Log.i(TAG, "Stream geändert ($configuredCodec ${configuredWidth}x$configuredHeight → " +
+                "${frame.video.codec} ${width}x$height), Decoder wird neu erstellt")
+            releaseCodec()
+        }
         var decoder = codec
         if (decoder == null) {
             val target = surface
@@ -149,6 +196,14 @@ internal class BcVideoRenderer(
         return true
     }
 
+    /**
+     * Anderer Codec: sofort (ab dem nächsten I-Frame dekodieren). Andere Bildgröße laut Stream-Infos:
+     * erst am I-Frame, an dem der neue Stream beginnt.
+     */
+    private fun needsNewDecoder(video: BcMedia.Video): Boolean =
+        video.codec != configuredCodec ||
+            (video.keyFrame && (width != configuredWidth || height != configuredHeight))
+
     private fun configure(keyFrame: BcMedia.Video, target: Surface): MediaCodec? {
         val config = NalUnits.codecConfig(keyFrame.codec, keyFrame.data)
         if (config == null) {
@@ -170,7 +225,10 @@ internal class BcVideoRenderer(
             throw e
         }
         codec = decoder
-        Log.d(TAG, "Decoder ${decoder.name} für ${keyFrame.codec} ${width}x$height gestartet")
+        configuredCodec = keyFrame.codec
+        configuredWidth = format.getInteger(MediaFormat.KEY_WIDTH)
+        configuredHeight = format.getInteger(MediaFormat.KEY_HEIGHT)
+        Log.d(TAG, "Decoder ${decoder.name} für ${keyFrame.codec} ${configuredWidth}x$configuredHeight gestartet")
         return decoder
     }
 
@@ -197,6 +255,7 @@ internal class BcVideoRenderer(
             if (presentAt < now - LATE_US) late++
             decoder.releaseOutputBuffer(index, true)
             rendered++
+            failures = 0
         }
     }
 
@@ -240,10 +299,14 @@ internal class BcVideoRenderer(
         /** Etwa 3 s bei 20 Bildern/s. */
         const val MAX_QUEUED_FRAMES = 60
         const val MAX_HELD_OUTPUTS = 4
+        /** So weit vor der Anzeigezeit muss ein Frame spätestens in den Decoder (Dekodierzeit). */
+        const val FEED_LEAD_US = 100_000L
         const val POLL_MS = 5L
         const val INPUT_TIMEOUT_US = 5_000L
         const val LATE_US = 50_000L
         const val STOP_TIMEOUT_MS = 1000L
         const val STATS_INTERVAL_MS = 10_000L
+        /** Fehler in Folge (je ein I-Frame), ab denen das Bild als dauerhaft gestört gemeldet wird. */
+        const val MAX_FAILURES = 3
     }
 }

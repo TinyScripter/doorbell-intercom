@@ -42,6 +42,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -418,6 +421,10 @@ fun SettingsCheckboxRow(
  * Regler mit Beschriftung darüber (vorher TextView + Material-Slider ohne Werte-Label): [label]
  * zeigt den aktuellen Wert und wird vom Aufrufer bei jeder Änderung neu gebildet. Der Regler
  * rastet in [step]-Schritten im Bereich [valueRange] ein und meldet ganze Zahlen.
+ *
+ * Für TalkBack trägt der Regler die Beschriftung als Zustand: statt eines Prozentwerts des
+ * Bereichs ("10 %") liest er Name und echten Wert ("Mikrofon-Lautstärke …: 300 %"). Die Zeile
+ * darüber wird dann übersprungen, sonst käme sie doppelt.
  */
 @Composable
 fun SettingsSliderRow(
@@ -431,7 +438,7 @@ fun SettingsSliderRow(
     sliderModifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
-        SettingsText(text = label, modifier = labelModifier)
+        SettingsText(text = label, modifier = labelModifier.semantics { hideFromAccessibility() })
         Slider(
             value = value.toFloat(),
             onValueChange = { onValueChange(it.roundToInt()) },
@@ -440,7 +447,8 @@ fun SettingsSliderRow(
             steps = (valueRange.last - valueRange.first) / step - 1,
             modifier = sliderModifier
                 .fillMaxWidth()
-                .padding(horizontal = SliderHorizontalPadding),
+                .padding(horizontal = SliderHorizontalPadding)
+                .semantics { stateDescription = label },
         )
     }
 }

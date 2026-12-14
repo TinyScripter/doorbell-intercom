@@ -4,10 +4,13 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /** Byte-genau gegen die Beispielpakete aus Neolink (crates/core/src/bcudp/samples, AGPL-3.0-or-later). */
 class BcUdpTest {
@@ -122,6 +125,33 @@ class BcUdpTest {
         val xml = P2pXml.c2dT(-1_000_000_000, "relay", 38000)
         assertTrue(xml.contains("<sid>3294967296</sid>"))
         assertEquals(-1_000_000_000, P2pXml.int(xml, "sid"))
+    }
+
+    /** Little-endian Ints, aufgefüllt auf [length] Bytes. */
+    private fun packet(length: Int, vararg ints: Int): ByteArray =
+        ByteBuffer.allocate(length).order(ByteOrder.LITTLE_ENDIAN).apply { ints.forEach(::putInt) }.array()
+
+    @Test
+    fun `negative size field is rejected as IOException for every packet type`() {
+        val packets = mapOf(
+            // magic, connectionId, 0, packetId, size
+            "data" to packet(64, BcUdp.MAGIC_DATA, 80, 0, 1, -1),
+            // magic, connectionId, 0, groupId, packetId, latency, size
+            "ack" to packet(64, BcUdp.MAGIC_ACK, 80, 0, 0, 1, 0, -1),
+            // magic, size, 1, tid, checksum
+            "discovery" to packet(64, BcUdp.MAGIC_DISCOVERY, -1, 1, 7, 0),
+            // Grenzfall: -HEADER < size < 0 ergab vorher eine Summe im gültigen Bereich.
+            "data small negative" to packet(64, BcUdp.MAGIC_DATA, 80, 0, 1, -5),
+        )
+        for ((name, raw) in packets) {
+            try {
+                BcUdp.decode(raw)
+                fail("$name: no exception")
+            } catch (_: IOException) {
+            } catch (e: Exception) {
+                fail("$name: ${e.javaClass.simpleName} instead of IOException")
+            }
+        }
     }
 
     @Test

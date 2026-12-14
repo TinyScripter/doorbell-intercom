@@ -13,6 +13,48 @@ fun versionCodeOf(version: String): Int {
     return major * 1000 + minor * 100 + patch * 10
 }
 
+// Signatur: Werte kommen aus ~/.gradle/gradle.properties (nicht im Repo). Fehlen alle, entsteht ein
+// unsigniertes Release-APK (z. B. für F-Droid, das selbst signiert). Fehlen nur einige (Tippfehler,
+// vergessene Zeile), bricht das Packen des Release ab – sonst käme still ein unsigniertes APK heraus.
+// intercomStoreFile/-Password: eigener Keystore dieser App (damit Updates passen, muss es immer
+// derselbe Schlüssel sein); ohne sie gilt der gemeinsame releaseStoreFile/-Password.
+// Erst prüfen, dann anlegen: ein .get() auf eine fehlende Angabe ließe schon die Konfiguration
+// scheitern, also jeden Build (auch Debug und Tests), nicht nur Release.
+val signingValues = mapOf(
+    "intercomStoreFile (oder releaseStoreFile)" to
+        providers.gradleProperty("intercomStoreFile").orElse(providers.gradleProperty("releaseStoreFile")).orNull,
+    "intercomStorePassword (oder releaseStorePassword)" to
+        providers.gradleProperty("intercomStorePassword").orElse(providers.gradleProperty("releaseStorePassword")).orNull,
+    "intercomKeyAlias" to providers.gradleProperty("intercomKeyAlias").orNull,
+    "intercomKeyPassword" to providers.gradleProperty("intercomKeyPassword").orNull,
+)
+val missingSigning = signingValues.filterValues { it.isNullOrBlank() }.keys
+
+/** Store-Datei, Store-Passwort, Alias, Schlüssel-Passwort; null, solange nicht alle gesetzt sind. */
+val releaseSigningValues: List<String>? =
+    if (missingSigning.isEmpty()) signingValues.values.map { it.orEmpty() } else null
+
+// Meldung erst beim Packen eines Release, nicht bei jedem Debug-Build oder Testlauf. Nur einfache
+// Werte in der Task-Aktion, damit sie nichts aus dem Build-Skript festhält.
+if (releaseSigningValues == null) {
+    val incomplete = missingSigning.size < signingValues.size
+    val message = if (incomplete) {
+        "Signatur-Angaben in ~/.gradle/gradle.properties unvollständig, es fehlen: ${missingSigning.joinToString()}. " +
+            "Alle eintragen (signiertes Release) oder alle entfernen (unsigniertes Release)."
+    } else {
+        "Keine Signatur-Angaben in ~/.gradle/gradle.properties – Release wird unsigniert gebaut " +
+            "(zum Signieren: ${signingValues.keys.joinToString()})."
+    }
+    // packagePlayRelease (APK) und packagePlayReleaseBundle (AAB), nicht …ReleaseResources oder Unit-Tests.
+    val releasePackageTask = Regex("package\\w*Release(Bundle)?")
+    tasks.matching { releasePackageTask.matches(it.name) }.configureEach {
+        doFirst {
+            if (incomplete) throw GradleException(message)
+            logger.lifecycle(message)
+        }
+    }
+}
+
 android {
     namespace = "de.kleinabersmart.doorbellintercom"
     // core-telecom 1.1 verlangt mindestens 36.1; targetSdk (Laufzeitverhalten) bleibt bei 36.
@@ -43,19 +85,13 @@ android {
         }
     }
 
-    // Werte kommen aus ~/.gradle/gradle.properties (nicht im Repo). Fehlen sie, entsteht ein
-    // unsigniertes Release-APK (z. B. für F-Droid, das selbst signiert) statt eines Fehlers
-    // erst beim Packen. intercomStoreFile/-Password: eigener Keystore dieser App (damit
-    // Updates passen, muss es immer derselbe Schlüssel sein); ohne sie gilt der gemeinsame
-    // releaseStoreFile/-Password.
-    val storeFileProperty = providers.gradleProperty("intercomStoreFile").orElse(providers.gradleProperty("releaseStoreFile"))
-    val storePasswordProperty = providers.gradleProperty("intercomStorePassword").orElse(providers.gradleProperty("releaseStorePassword"))
-    val releaseSigning = storeFileProperty.orNull?.let { storeFilePath ->
+    // Signatur: siehe releaseSigningValues oben.
+    val releaseSigning = releaseSigningValues?.let { (storeFilePath, storePass, alias, keyPass) ->
         signingConfigs.create("release") {
             storeFile = file(storeFilePath)
-            storePassword = storePasswordProperty.get()
-            keyAlias = providers.gradleProperty("intercomKeyAlias").get()
-            keyPassword = providers.gradleProperty("intercomKeyPassword").get()
+            storePassword = storePass
+            keyAlias = alias
+            keyPassword = keyPass
         }
     }
 
@@ -71,11 +107,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (releaseSigning != null) {
-                signingConfig = releaseSigning
-            } else {
-                logger.lifecycle("releaseStoreFile nicht gesetzt – Release-APK wird unsigniert gebaut")
-            }
+            // Ohne: unsigniert bzw. Abbruch beim Packen, siehe unsignedReleaseMessage oben.
+            if (releaseSigning != null) signingConfig = releaseSigning
         }
     }
 

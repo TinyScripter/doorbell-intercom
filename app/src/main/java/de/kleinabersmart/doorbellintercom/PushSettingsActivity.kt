@@ -1,5 +1,6 @@
 package de.kleinabersmart.doorbellintercom
 
+import android.os.Bundle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import de.kleinabersmart.doorbellintercom.ui.settings.PushSettingsScreen
@@ -43,11 +44,12 @@ class PushSettingsActivity : SettingsSectionActivity() {
 
     override fun saveFieldsIntoConfig() {
         val state = uiState.value
-        config.registrationUrl = state.registrationUrl.trim()
-        // Leer lassen gilt als "Standardname": der Getter erzeugt dann wieder einen.
+        // Ungültige Adressen (Fehler unter dem Feld) überschreiben wie bei den Ports den gespeicherten Wert nicht.
+        config.registrationUrl = SettingsValidation.parseUrl(state.registrationUrl, current = config.registrationUrl)
+        // Leer lassen gilt als "Standardname": AppConfig erzeugt dann einmalig einen und behält ihn.
         config.deviceName = state.deviceName.trim()
-        config.mqttHost = state.mqttHost.trim()
-        config.mqttPort = SettingsValidation.parsePort(state.mqttPort, default = 1883, current = config.mqttPort)
+        config.mqttHost = SettingsValidation.parseHost(state.mqttHost, current = config.mqttHost)
+        config.mqttPort = SettingsValidation.parsePort(state.mqttPort, default = AppConfig.DEFAULT_MQTT_PORT, current = config.mqttPort)
         config.mqttUsername = state.mqttUser.trim()
         config.mqttPassword = state.mqttPassword
         config.mqttTopic = state.mqttTopic.trim()
@@ -55,11 +57,39 @@ class PushSettingsActivity : SettingsSectionActivity() {
         config.notifyAnsweredElsewhere = state.notifyAnsweredElsewhere
     }
 
-    /** Nutzt die Werte aus den Feldern, auch wenn sie noch nicht gespeichert sind. */
+    // Ungültige Eingaben speichert saveFieldsIntoConfig nicht; ohne diese Sicherung zeigte die Seite
+    // nach dem Neuerzeugen (Drehen, Dunkelmodus) den gespeicherten Wert und die Eingabe wäre weg.
+    override fun saveFieldTexts(outState: Bundle) {
+        val state = uiState.value
+        outState.putString(STATE_REGISTRATION_URL, state.registrationUrl)
+        outState.putString(STATE_MQTT_HOST, state.mqttHost)
+        outState.putString(STATE_MQTT_PORT, state.mqttPort)
+    }
+
+    override fun restoreFieldTexts(savedState: Bundle) {
+        val state = uiState.value
+        uiState.value = state.copy(
+            registrationUrl = savedState.getString(STATE_REGISTRATION_URL) ?: state.registrationUrl,
+            mqttHost = savedState.getString(STATE_MQTT_HOST) ?: state.mqttHost,
+            mqttPort = savedState.getString(STATE_MQTT_PORT) ?: state.mqttPort,
+        )
+    }
+
+    /**
+     * Nutzt die Werte aus den Feldern, auch wenn sie noch nicht gespeichert sind. Ein leerer
+     * Gerätename gilt wie beim Speichern als Standardname (AppConfig.deviceName).
+     */
     private fun registerDevice() {
         val url = uiState.value.registrationUrl.trim()
-        val device = uiState.value.deviceName.trim()
-        if (!checkRegistrationFields(url, device)) return
+        if (!checkRegistrationUrl(url)) return
+        val device = uiState.value.deviceName.trim().ifEmpty {
+            // Erzeugt den Standardnamen einmalig und behält ihn; das spätere Speichern des leeren
+            // Felds ergibt denselben Namen, unter dem jetzt gemeldet wird.
+            config.deviceName = ""
+            config.deviceName
+        }
+        // Ausdrücklich gemeldet: ein früheres Abmelden hält die automatische Meldung nicht mehr auf.
+        config.clearPushUnregisteredByUser()
         // Ohne Endpunkt zuerst beim Push-Verteiler anmelden; der Endpunkt kommt asynchron
         // und wird dann von DoorbellPushService gemeldet.
         if (config.pushEndpoint.isBlank()) {
@@ -85,14 +115,22 @@ class PushSettingsActivity : SettingsSectionActivity() {
         }
     }
 
+    /**
+     * Meldet ab, was Home Assistant kennt: die zuletzt bestätigte Meldung, sonst die gespeicherten
+     * Werte – nicht die Felder, deren (noch ungespeicherter) Name dort nie gemeldet war.
+     */
     private fun unregisterDevice() {
-        val url = uiState.value.registrationUrl.trim()
-        val device = uiState.value.deviceName.trim()
-        if (!checkRegistrationFields(url, device)) return
+        val savedUrl = config.registrationUrl
+        val savedDevice = config.deviceName
+        val (url, device) = config.confirmedPushTarget ?: (savedUrl to savedDevice)
+        if (!checkRegistrationUrl(url)) return
         PushRegistrar.unregister(this, url, device) { result ->
+            // Sonst meldete PushRegistrar.start (App-Start, Speichern der Einstellungen) das Gerät gleich
+            // wieder an – und zwar mit den gespeicherten Werten, daher diese merken.
+            if (result.success) AppConfig(applicationContext).markPushUnregisteredByUser(savedUrl, savedDevice)
             runOnUiThread {
                 showToast(if (result.success) {
-                    getString(R.string.status_device_unregistered)
+                    getString(R.string.status_device_unregistered_stays)
                 } else {
                     getString(R.string.status_device_unregister_failed, describe(result))
                 })
@@ -100,16 +138,18 @@ class PushSettingsActivity : SettingsSectionActivity() {
         }
     }
 
-    private fun checkRegistrationFields(url: String, device: String): Boolean {
-        val messageId = when {
-            url.isBlank() -> R.string.status_register_url_missing
-            device.isBlank() -> R.string.status_register_device_blank
-            else -> return true
-        }
-        showToast(getString(messageId))
+    private fun checkRegistrationUrl(url: String): Boolean {
+        if (url.isNotBlank()) return true
+        showToast(getString(R.string.status_register_url_missing))
         return false
     }
 
     private fun describe(result: PushRegistrar.Result): String =
         result.error ?: getString(R.string.error_http_code, result.code)
+
+    private companion object {
+        const val STATE_REGISTRATION_URL = "field_registration_url"
+        const val STATE_MQTT_HOST = "field_mqtt_host"
+        const val STATE_MQTT_PORT = "field_mqtt_port"
+    }
 }

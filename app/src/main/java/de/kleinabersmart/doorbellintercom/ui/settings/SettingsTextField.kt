@@ -25,6 +25,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -74,7 +75,8 @@ private const val HintAlpha = 0.38f
 /**
  * Eingabefeld im Stil der bisherigen EditTexts: nur Hinweistext (kein schwebendes Label, der
  * Hinweis verschwindet bei Inhalt), Unterstrich in der sekundären Textfarbe bzw. bei Fokus in
- * colorControlActivated (secondary), 18sp Text, einzeilig.
+ * colorControlActivated (secondary), 18sp Text, einzeilig. Für TalkBack bleibt der Hinweis auch
+ * bei Inhalt der Name des Felds.
  *
  * [type] legt Tastatur, Ziffernfilter und Verdeckung fest. [imeAction] ersetzt das automatische
  * "Weiter"/"Fertig" der EditTexts: Mit [onImeAction] springt der Aufrufer gezielt ins nächste
@@ -96,29 +98,30 @@ fun SettingsTextField(
     onImeAction: (() -> Unit)? = null,
     error: String? = null,
 ) {
-    if (error == null) {
-        SettingsTextFieldInput(value, onValueChange, hint, modifier, type, imeAction, onImeAction, error = null)
-        return
-    }
+    // Immer dieselbe Struktur: Hinge das Eingabefeld je nach Fehler an einer anderen Stelle im
+    // Baum, baute Compose es beim Erscheinen oder Verschwinden des Fehlers neu auf – das Feld
+    // verlöre mitten im Tippen den Fokus und die Tastatur ginge zu.
     Column(modifier = Modifier.fillMaxWidth()) {
         SettingsTextFieldInput(
             value = value,
             onValueChange = onValueChange,
             hint = hint,
-            modifier = modifier.semantics { error(error) },
+            modifier = if (error != null) modifier.semantics { error(error) } else modifier,
             type = type,
             imeAction = imeAction,
             onImeAction = onImeAction,
             error = error,
         )
-        Text(
-            text = error,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier
-                .padding(start = FieldHorizontalInset, end = FieldHorizontalInset, bottom = 4.dp)
-                .clearAndSetSemantics { },
-        )
+        if (error != null) {
+            Text(
+                text = error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier
+                    .padding(start = FieldHorizontalInset, end = FieldHorizontalInset, bottom = 4.dp)
+                    .clearAndSetSemantics { },
+            )
+        }
     }
 }
 
@@ -207,6 +210,10 @@ private fun SettingsTextFieldInput(
                         softWrap = false,
                         overflow = TextOverflow.Clip,
                     )
+                } else {
+                    // Unsichtbarer Name für TalkBack: ohne den Hinweis hätte das ausgefüllte Feld keinen
+                    // (wie das Label eines Material-Felds, als Kind in das Feld gemischt).
+                    Box(modifier = Modifier.matchParentSize().semantics { contentDescription = hint })
                 }
                 innerTextField()
             }

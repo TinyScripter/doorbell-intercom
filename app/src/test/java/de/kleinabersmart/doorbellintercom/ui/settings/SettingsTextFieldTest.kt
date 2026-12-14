@@ -11,7 +11,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -48,6 +53,7 @@ class SettingsTextFieldTest {
     private var number by mutableStateOf("")
     private var password by mutableStateOf("")
     private var text by mutableStateOf("")
+    private var url by mutableStateOf("")
     private val numberChanges = mutableListOf<String>()
     private var numberImeActions = 0
 
@@ -81,6 +87,14 @@ class SettingsTextFieldTest {
                             hint = "Text",
                             imeAction = ImeAction.Done,
                             modifier = Modifier.testTag(TEXT),
+                        )
+                        SettingsTextField(
+                            value = url,
+                            onValueChange = { url = it },
+                            hint = "URL",
+                            type = SettingsFieldType.Uri,
+                            error = SettingsValidation.urlError(url)?.let { URL_ERROR },
+                            modifier = Modifier.testTag(URL),
                         )
                     }
                 }
@@ -137,6 +151,15 @@ class SettingsTextFieldTest {
         composeTestRule.onNodeWithText(NUMBER_HINT, useUnmergedTree = true).assertDoesNotExist()
     }
 
+    /** Without the visible hint TalkBack still needs a name for the filled field. */
+    @Test
+    fun filledField_keepsHintAsAccessibleName() {
+        node(NUMBER).performTextInput("1883")
+
+        node(NUMBER).assert(hasContentDescription(NUMBER_HINT))
+        node(NUMBER).assert(hasText("1883"))
+    }
+
     @Test
     fun passwordField_masksTextButReportsRawValue() {
         node(PASSWORD).performTextInput(" s3cret pw ")
@@ -167,7 +190,25 @@ class SettingsTextFieldTest {
         assertEquals(0, numberImeActions)
     }
 
+    /** The error appears after the first letter and disappears once the URL is valid: focus must stay. */
+    @Test
+    fun typing_errorAppearsAndDisappears_keepsFocus() {
+        node(URL).focus()
+        for (char in "http://a") {
+            node(URL).performTextInput(char.toString())
+            node(URL).assertIsFocused()
+        }
+
+        assertEquals("http://a", url)
+        node(URL).assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Error))
+        node(URL).performTextInput(" b")
+        node(URL).assertIsFocused()
+        node(URL).assert(SemanticsMatcher.expectValue(SemanticsProperties.Error, URL_ERROR))
+    }
+
     private companion object {
+        const val URL = "url"
+        const val URL_ERROR = "Invalid URL"
         const val NUMBER = "number"
         const val PASSWORD = "password"
         const val TEXT = "text"

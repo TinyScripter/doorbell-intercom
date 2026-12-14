@@ -41,22 +41,59 @@ class AppConfig(context: Context) {
 
     init {
         migrateDeviceKeys()
+        migratePushRegistrationConfirmation()
     }
 
-    /** Bis Version 1.0.1 lagen die Gerätedaten mit in der Einstellungs-Datei. */
+    /**
+     * Bis Version 1.0.1 lagen die Gerätedaten mit in der Einstellungs-Datei. Die steckt aber auch im
+     * Android-Backup: auf einem neuen Handy brachte die Wiederherstellung eines solchen Backups Gerätename
+     * und Push-Endpunkt des alten mit, beide hätten sich in Home Assistant überschrieben. Übernommen
+     * wird daher nur bei einem Update an Ort und Stelle; die Dateien selbst unterscheiden die beiden Fälle
+     * nicht, siehe [wasUpdatedInPlace]. Sonst entfallen die Werte (der Name wird neu erzeugt).
+     */
     @SuppressLint("ApplySharedPref") // commit: siehe Kommentar unten
     private fun migrateDeviceKeys() {
         val legacy = DEVICE_KEYS.filter(prefs::contains)
         if (legacy.isEmpty()) return
-        val values = prefs.all
-        val deviceEditor = devicePrefs.edit()
-        for (key in legacy) {
-            val value = values[key]
-            if (value is String && !devicePrefs.contains(key)) deviceEditor.putString(key, value)
+        if (wasUpdatedInPlace()) {
+            val values = prefs.all
+            val deviceEditor = devicePrefs.edit()
+            for (key in legacy) {
+                val value = values[key]
+                if (value is String && !devicePrefs.contains(key)) deviceEditor.putString(key, value)
+            }
+            // Erst sicher in der neuen Datei, dann aus der alten entfernen.
+            deviceEditor.commit()
         }
-        // Erst sicher in der neuen Datei, dann aus der alten entfernen.
-        deviceEditor.commit()
         prefs.edit().apply { legacy.forEach(::remove) }.apply()
+    }
+
+    /**
+     * Diese Installation wurde schon einmal aktualisiert. Eine Wiederherstellung läuft bei der
+     * Erstinstallation, dann sind beide Zeiten gleich; Daten aus 1.0.1 auf derselben Installation gibt
+     * es dagegen nur nach einem Update. (Aktualisiert der Store die frisch wiederhergestellte App noch vor
+     * dem ersten Start, gilt es als Update – dann wie früher übernommen.)
+     */
+    private fun wasUpdatedInPlace(): Boolean = runCatching {
+        val info = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
+        info.lastUpdateTime > info.firstInstallTime
+    }.getOrDefault(false)
+
+    /**
+     * Bis 1.0.4 merkte sich die App nicht, ob Home Assistant die Meldung bestätigt hat. Wer schon
+     * einen Push-Endpunkt und eine Registrierungs-URL hat, war damals gemeldet; ohne diese Übernahme
+     * meldete SystemCheck nach dem Update "nicht registriert", bis die nächste Meldung durchkommt
+     * (bei einer nur im Heimnetz erreichbaren URL erst zu Hause). Läuft genau einmal je Gerät.
+     */
+    private fun migratePushRegistrationConfirmation() {
+        if (devicePrefs.getBoolean(KEY_PUSH_REGISTRATION_MIGRATED, false)) return
+        val editor = devicePrefs.edit().putBoolean(KEY_PUSH_REGISTRATION_MIGRATED, true)
+        if (!devicePrefs.contains(KEY_CONFIRMED_PUSH_REGISTRATION) &&
+            pushEndpoint.isNotBlank() && registrationUrl.isNotBlank()
+        ) {
+            editor.putString(KEY_CONFIRMED_PUSH_REGISTRATION, currentPushRegistration())
+        }
+        editor.apply()
     }
 
     var mqttHost: String
@@ -64,7 +101,7 @@ class AppConfig(context: Context) {
         set(value) = prefs.edit().putString(KEY_MQTT_HOST, value).apply()
 
     var mqttPort: Int
-        get() = prefs.getInt(KEY_MQTT_PORT, 1883)
+        get() = prefs.getInt(KEY_MQTT_PORT, DEFAULT_MQTT_PORT)
         set(value) = prefs.edit().putInt(KEY_MQTT_PORT, value).apply()
 
     var mqttUsername: String
@@ -75,8 +112,10 @@ class AppConfig(context: Context) {
         get() = prefs.getString(KEY_MQTT_PASS, "") ?: ""
         set(value) = prefs.edit().putString(KEY_MQTT_PASS, value).apply()
 
+    // Leer (Feld geleert oder Import) gilt als Standard: ein leeres Topic lehnt der Broker ab, der
+    // MQTT-Weg zeigte "verbunden" und klingelte doch nie. Ebenso Benutzer und RTSP-Pfad unten.
     var mqttTopic: String
-        get() = prefs.getString(KEY_MQTT_TOPIC, "doorbell/ring") ?: "doorbell/ring"
+        get() = prefs.getString(KEY_MQTT_TOPIC, null)?.takeIf { it.isNotBlank() } ?: DEFAULT_MQTT_TOPIC
         set(value) = prefs.edit().putString(KEY_MQTT_TOPIC, value).apply()
 
     /** Aus: kein Hintergrunddienst und keine Dauer-Benachrichtigung, Klingeln nur per Push. */
@@ -86,16 +125,17 @@ class AppConfig(context: Context) {
 
     // Kamera-Zugangsdaten: werden für beides verwendet – Video per direktem
     // RTSP (Port 554) und Gegensprechen per Baichuan-Protokoll (Port 9000).
+    /** Hostname oder IP-Adresse, IPv6 ohne eckige Klammern (die setzt erst [urlHost] in URLs). */
     var cameraHost: String
-        get() = prefs.getString(KEY_CAMERA_HOST, "") ?: ""
+        get() = (prefs.getString(KEY_CAMERA_HOST, "") ?: "").removeSurrounding("[", "]")
         set(value) = prefs.edit().putString(KEY_CAMERA_HOST, value).apply()
 
     var cameraBcPort: Int
-        get() = prefs.getInt(KEY_CAMERA_BC_PORT, 9000)
+        get() = prefs.getInt(KEY_CAMERA_BC_PORT, DEFAULT_CAMERA_BC_PORT)
         set(value) = prefs.edit().putInt(KEY_CAMERA_BC_PORT, value).apply()
 
     var cameraUsername: String
-        get() = prefs.getString(KEY_CAMERA_USER, "admin") ?: "admin"
+        get() = effectiveCameraUsername(prefs.getString(KEY_CAMERA_USER, null))
         set(value) = prefs.edit().putString(KEY_CAMERA_USER, value).apply()
 
     var cameraPassword: String
@@ -103,7 +143,7 @@ class AppConfig(context: Context) {
         set(value) = prefs.edit().putString(KEY_CAMERA_PASS, value).apply()
 
     var cameraRtspPath: String
-        get() = prefs.getString(KEY_CAMERA_RTSP_PATH, "h264Preview_01_main") ?: "h264Preview_01_main"
+        get() = effectiveCameraRtspPath(prefs.getString(KEY_CAMERA_RTSP_PATH, null))
         set(value) = prefs.edit().putString(KEY_CAMERA_RTSP_PATH, value).apply()
 
     /**
@@ -143,7 +183,7 @@ class AppConfig(context: Context) {
 
     /** RTSP-Adresse des Live-Bilds samt Zugangsdaten (Port 554 ist bei Reolink fest). */
     fun rtspUrl(): String =
-        "rtsp://${Uri.encode(cameraUsername)}:${Uri.encode(cameraPassword)}@$cameraHost:554/$cameraRtspPath"
+        "rtsp://${Uri.encode(cameraUsername)}:${Uri.encode(cameraPassword)}@${urlHost(cameraHost)}:554/$cameraRtspPath"
 
     /**
      * Live-Bild und Ton über das Baichuan-Protokoll (BaichuanLiveClient) statt RTSP. Teilt sich die
@@ -167,7 +207,8 @@ class AppConfig(context: Context) {
      * (100 = unverändert). Hilft, wenn der Besucher einen an der Klingel zu leise hört.
      */
     var micGainPercent: Int
-        get() = prefs.getInt(KEY_MIC_GAIN_PERCENT, 100)
+        // Begrenzt wie der Regler: ein importierter Wert darf das Mikrofon nicht beliebig übersteuern.
+        get() = prefs.getInt(KEY_MIC_GAIN_PERCENT, 100).coerceIn(MIC_GAIN_MIN_PERCENT, MIC_GAIN_MAX_PERCENT)
         set(value) = prefs.edit().putInt(KEY_MIC_GAIN_PERCENT, value).apply()
 
     /**
@@ -231,10 +272,21 @@ class AppConfig(context: Context) {
     var deviceName: String
         get() = devicePrefs.getString(KEY_DEVICE_NAME, null)?.takeIf { it.isNotBlank() }
             ?: defaultDeviceName().also { devicePrefs.edit().putString(KEY_DEVICE_NAME, it).apply() }
-        set(value) = devicePrefs.edit().putString(KEY_DEVICE_NAME, value).apply()
+        set(value) {
+            // Leer = Standardname. Der wird einmal erzeugt und bleibt: die Einstellungsseite speichert das
+            // leere Feld mehrfach (beim Schließen und in onPause), und jeder neue Zufallsname wäre in Home
+            // Assistant ein weiteres Gerät – samt falscher Warnung "nicht registriert".
+            val name = value.trim().ifBlank {
+                devicePrefs.getString(KEY_DEVICE_NAME, null)?.takeIf(::isDefaultDeviceName) ?: defaultDeviceName()
+            }
+            devicePrefs.edit().putString(KEY_DEVICE_NAME, name).apply()
+        }
 
     private fun defaultDeviceName(): String =
         "${Build.MODEL} (${UUID.randomUUID().toString().take(4)})"
+
+    private fun isDefaultDeviceName(name: String): Boolean =
+        Regex("${Regex.escape(Build.MODEL)} \\([0-9a-f]{4}\\)").matches(name)
 
     /** URL des Registrierungs-Endpunkts, an den der Push-Endpunkt dieses Geräts gemeldet wird (siehe PushRegistrar). */
     var registrationUrl: String
@@ -323,6 +375,15 @@ class AppConfig(context: Context) {
         get() = devicePrefs.getString(KEY_CONFIRMED_PUSH_REGISTRATION, "") ?: ""
         set(value) = devicePrefs.edit().putString(KEY_CONFIRMED_PUSH_REGISTRATION, value).apply()
 
+    /**
+     * Registrierungs-URL und Gerätename der zuletzt bestätigten Meldung ([confirmedPushRegistration]),
+     * also das, was Home Assistant von diesem Gerät kennt; null, solange keine bestätigt ist.
+     */
+    val confirmedPushTarget: Pair<String, String>?
+        get() = confirmedPushRegistration.split('\n')
+            .takeIf { it.size == 3 && it[0].isNotBlank() && it[1].isNotBlank() }
+            ?.let { it[0] to it[1] }
+
     /** Kennung der Meldung, die Home Assistant für die aktuellen Werte kennen muss (siehe SystemCheck). */
     fun currentPushRegistration(
         url: String = registrationUrl,
@@ -330,17 +391,59 @@ class AppConfig(context: Context) {
         endpoint: String = pushEndpoint,
     ): String = "$url\n$device\n$endpoint"
 
+    /**
+     * Vom Nutzer abgemeldete Kombination aus Registrierungs-URL und Gerätename (siehe
+     * [markPushUnregisteredByUser]); leer, solange er sich nicht abgemeldet hat.
+     */
+    private var pushUnregisteredRegistration: String
+        get() = devicePrefs.getString(KEY_PUSH_UNREGISTERED, "") ?: ""
+        set(value) = devicePrefs.edit().putString(KEY_PUSH_UNREGISTERED, value).apply()
+
+    /** Merkt sich "abgemeldet" für [url] und [device], bis der Nutzer sich wieder meldet ([clearPushUnregisteredByUser]). */
+    fun markPushUnregisteredByUser(url: String, device: String) {
+        pushUnregisteredRegistration = "$url\n$device"
+    }
+
+    fun clearPushUnregisteredByUser() {
+        pushUnregisteredRegistration = ""
+    }
+
+    /**
+     * Der Nutzer hat dieses Gerät mit der aktuellen URL und dem aktuellen Gerätenamen abgemeldet:
+     * keine automatische Meldung (PushRegistrar.start), sonst wäre es beim nächsten App-Start wieder
+     * gemeldet. Eine andere URL oder ein anderer Name gilt als neue Einrichtung und meldet wieder.
+     */
+    val isPushUnregisteredByUser: Boolean
+        get() = pushUnregisteredRegistration.let { it.isNotEmpty() && it == "$registrationUrl\n$deviceName" }
+
     /** Diese Werte sind bei Home Assistant gemeldet (Push-Endpunkt vorhanden, Meldung bestätigt). */
     val isPushRegistrationConfirmed: Boolean
         get() = pushEndpoint.isNotBlank() && confirmedPushRegistration == currentPushRegistration()
 
     /**
+     * Meldet jede Änderung beider Dateien (auf dem Main-Thread), z. B. damit der MQTT-Dienst
+     * [isPushRegistrationConfirmed] neu bewertet. SharedPreferences hält [listener] nur schwach:
+     * der Aufrufer muss ihn selbst referenzieren.
+     */
+    fun registerChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        devicePrefs.registerOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun unregisterChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener) {
+        prefs.unregisterOnSharedPreferenceChangeListener(listener)
+        devicePrefs.unregisterOnSharedPreferenceChangeListener(listener)
+    }
+
+    /**
      * Einrichtungsassistent (SetupWizard) wurde auf diesem Gerät schon automatisch gezeigt. Gerätedaten,
      * nicht im Export: ein neues Handy bekommt ihn wieder. Installationen aus der Zeit vor dem
-     * Assistenten, in denen schon eine Kamera eingetragen ist, gelten als eingerichtet.
+     * Assistenten, in denen schon eine Kamera (Adresse oder, für reines P2P, UID), eine
+     * Registrierungs-URL oder ein MQTT-Server eingetragen ist, gelten als eingerichtet.
      */
     var setupWizardShown: Boolean
-        get() = devicePrefs.getBoolean(KEY_SETUP_WIZARD_SHOWN, false) || cameraHost.isNotBlank()
+        get() = devicePrefs.getBoolean(KEY_SETUP_WIZARD_SHOWN, false) ||
+            listOf(cameraHost, cameraUid, registrationUrl, mqttHost).any { it.isNotBlank() }
         set(value) = devicePrefs.edit().putBoolean(KEY_SETUP_WIZARD_SHOWN, value).apply()
 
     /**
@@ -438,31 +541,54 @@ class AppConfig(context: Context) {
         return QR_PREFIX + Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)
     }
 
-    /** Gegenstück zu [exportToQrPayload]; wirft bei fremdem oder ungültigem Inhalt. */
-    fun importFromQrPayload(payload: String) {
+    /** Gegenstück zu [exportToQrPayload]; wirft bei fremdem oder ungültigem Inhalt. Ergebnis wie [importFromJson]. */
+    fun importFromQrPayload(payload: String): Set<String> {
         require(payload.startsWith(QR_PREFIX)) { "Kein Einstellungs-QR-Code dieser App" }
         val compressed = Base64.decode(payload.removePrefix(QR_PREFIX), Base64.NO_WRAP)
         val json = GZIPInputStream(ByteArrayInputStream(compressed)).use { it.readBytes().toString(Charsets.UTF_8) }
-        importFromJson(json)
+        return importFromJson(json)
     }
 
     /**
      * Ersetzt die Einstellungen durch den Inhalt eines Exports. Einstellungen, die in der
      * Datei fehlen, fallen auf ihren Standardwert zurück. Wirft bei ungültigem Inhalt eine
      * Exception, ohne dass etwas geändert wurde.
+     *
+     * Ports außerhalb von 1..65535 (Datei von Hand bearbeitet) werden nicht übernommen: es bleibt
+     * der bisherige Wert, sonst der Standard – ein solcher Port ließe sonst den MQTT-Dienst bzw.
+     * die Kamera-Verbindung scheitern. Liefert die Schlüssel dieser verworfenen Werte (leer = alles übernommen).
      */
-    fun importFromJson(json: String) {
+    fun importFromJson(json: String): Set<String> {
         val root = JSONObject(json)
         require(root.optString("format") == EXPORT_FORMAT) { "Keine Einstellungsdatei dieser App" }
         val settings = root.getJSONObject("settings")
         val types = root.getJSONObject("types")
+        val previous = prefs.all
+        val rejected = mutableSetOf<String>()
 
         val editor = prefs.edit().clear()
         for (key in settings.keys()) {
             if (key in DEVICE_KEYS) continue
-            when (val type = types.optString(key)) {
+            val type = types.optString(key)
+            // Ein falscher Typ (Datei von Hand bearbeitet oder beschädigt) ließe später jedes Lesen
+            // mit ClassCastException scheitern – die App stürzte bei jedem Start. Unbekannte Schlüssel
+            // (neuere Version) werden wie bisher übernommen; gelesen werden sie nie.
+            val expected = EXPECTED_TYPES[key]
+            require(expected == null || expected == type) { "Typ \"$type\" für $key, erwartet \"$expected\"" }
+            when (type) {
                 TYPE_STRING -> editor.putString(key, settings.getString(key))
-                TYPE_INT -> editor.putInt(key, settings.getInt(key))
+                TYPE_INT -> if (key in PORT_KEYS) {
+                    // Als Long gelesen: getInt schnitte zu große Zahlen still ab.
+                    val port = settings.getLong(key)
+                    if (port in PORT_RANGE) {
+                        editor.putInt(key, port.toInt())
+                    } else {
+                        rejected += key
+                        (previous[key] as? Int)?.takeIf { it in PORT_RANGE }?.let { editor.putInt(key, it) }
+                    }
+                } else {
+                    editor.putInt(key, settings.getInt(key))
+                }
                 TYPE_LONG -> editor.putLong(key, settings.getLong(key))
                 TYPE_FLOAT -> editor.putFloat(key, settings.getDouble(key).toFloat())
                 TYPE_BOOLEAN -> editor.putBoolean(key, settings.getBoolean(key))
@@ -474,9 +600,27 @@ class AppConfig(context: Context) {
             }
         }
         editor.apply()
+        return rejected
     }
 
     companion object {
+        /**
+         * Kamera-Benutzer, wie die App ihn verwendet: leer = "admin". Auch für den Verbindungstest
+         * mit noch nicht gespeicherten Feldern, damit er dasselbe prüft, was die App später nutzt.
+         */
+        fun effectiveCameraUsername(value: String?): String =
+            value?.trim()?.takeIf { it.isNotEmpty() } ?: DEFAULT_CAMERA_USER
+
+        /** RTSP-Pfad ohne führende Schrägstriche, wie die App ihn verwendet: leer = Haupt-Stream. */
+        fun effectiveCameraRtspPath(value: String?): String =
+            value?.trim()?.trimStart('/')?.takeIf { it.isNotEmpty() } ?: DEFAULT_CAMERA_RTSP_PATH
+
+        /** Host für eine URL: IPv6-Adressen (mit Doppelpunkten) brauchen dort eckige Klammern. */
+        fun urlHost(host: String): String {
+            val bare = host.removeSurrounding("[", "]")
+            return if (':' in bare) "[$bare]" else bare
+        }
+
         private const val PREFS_SETTINGS = "doorbell_config"
         // Name steht auch in res/xml/data_extraction_rules.xml und backup_rules.xml.
         private const val PREFS_DEVICE = "doorbell_device"
@@ -486,6 +630,11 @@ class AppConfig(context: Context) {
         private const val KEY_MQTT_USER = "mqtt_user"
         private const val KEY_MQTT_PASS = "mqtt_pass"
         private const val KEY_MQTT_TOPIC = "mqtt_topic"
+        private const val DEFAULT_MQTT_TOPIC = "doorbell/ring"
+        const val DEFAULT_CAMERA_USER = "admin"
+        const val DEFAULT_CAMERA_RTSP_PATH = "h264Preview_01_main"
+        const val DEFAULT_CAMERA_BC_PORT = 9000
+        const val DEFAULT_MQTT_PORT = 1883
         private const val KEY_MQTT_FALLBACK_ENABLED = "mqtt_fallback_enabled"
         private const val KEY_CAMERA_HOST = "camera_host"
         private const val KEY_CAMERA_BC_PORT = "camera_bc_port"
@@ -498,6 +647,8 @@ class AppConfig(context: Context) {
         private const val KEY_P2P_ENABLED = "p2p_enabled"
         private const val KEY_P2P_ALLOW_RELAY = "p2p_allow_relay"
         private const val KEY_MIC_GAIN_PERCENT = "mic_gain_percent"
+        const val MIC_GAIN_MIN_PERCENT = 100
+        const val MIC_GAIN_MAX_PERCENT = 2000
         private const val KEY_DUCK_WHILE_TALKING = "duck_while_talking"
         private const val KEY_VIDEO_START_BUFFER_MS = "video_start_buffer_ms"
         const val VIDEO_START_BUFFER_MIN_MS = 50
@@ -530,6 +681,8 @@ class AppConfig(context: Context) {
         private const val KEY_DEVICE_NAME = "device_name"
         private const val KEY_SETUP_WIZARD_SHOWN = "setup_wizard_shown"
         private const val KEY_CONFIRMED_PUSH_REGISTRATION = "confirmed_push_registration"
+        private const val KEY_PUSH_REGISTRATION_MIGRATED = "push_registration_migrated"
+        private const val KEY_PUSH_UNREGISTERED = "push_unregistered_by_user"
         // Bis 1.0.2 eine Textzeile pro Eintrag, seitdem JSON (RingLogEntry); decode liest beides.
         private const val KEY_RING_LOG = "ring_log"
         private const val RING_LOG_MAX_ENTRIES = 20
@@ -541,11 +694,37 @@ class AppConfig(context: Context) {
          */
         private val DEVICE_KEYS = setOf(KEY_RING_LOG, KEY_DEVICE_NAME, KEY_PUSH_ENDPOINT, KEY_RINGTONE_URI)
 
+        /** Gültige Ports (wie SettingsValidation.PORT_RANGE in den Eingabefeldern). */
+        private val PORT_RANGE = 1L..65535L
+
+        /** Ports, deren Wert beim Import geprüft wird ([importFromJson]). */
+        private val PORT_KEYS = setOf(KEY_MQTT_PORT, KEY_CAMERA_BC_PORT)
+
         /** Gerätedaten, die sich ohne Zutun des Nutzers ändern (nicht in [snapshot]). */
         private val AUTOMATIC_DEVICE_KEYS = setOf(
             KEY_RING_LOG, KEY_PUSH_ENDPOINT, KEY_PUSH_PUBLIC_KEY, KEY_PUSH_AUTH_SECRET, KEY_PUSH_ENCRYPTION_CONFIRMED,
-            KEY_SETUP_WIZARD_SHOWN, KEY_CONFIRMED_PUSH_REGISTRATION,
+            KEY_SETUP_WIZARD_SHOWN, KEY_CONFIRMED_PUSH_REGISTRATION, KEY_PUSH_REGISTRATION_MIGRATED,
+            KEY_PUSH_UNREGISTERED,
         )
+
+        /** Typ jeder bekannten Einstellung, wie die Getter oben sie lesen (geprüft beim Import). */
+        private val EXPECTED_TYPES: Map<String, String> by lazy {
+            listOf(
+                KEY_MQTT_HOST, KEY_MQTT_USER, KEY_MQTT_PASS, KEY_MQTT_TOPIC, KEY_CAMERA_HOST, KEY_CAMERA_USER,
+                KEY_CAMERA_PASS, KEY_CAMERA_RTSP_PATH, KEY_CAMERA_UID, KEY_DOOR_OPEN_URL, KEY_REGISTRATION_URL,
+                KEY_WIREGUARD_TUNNEL,
+            ).associateWith { TYPE_STRING } +
+                listOf(
+                    KEY_MQTT_PORT, KEY_CAMERA_BC_PORT, KEY_MIC_GAIN_PERCENT, KEY_VIDEO_START_BUFFER_MS,
+                    KEY_VIDEO_REBUFFER_MS, KEY_RING_DURATION_SECONDS,
+                ).associateWith { TYPE_INT } +
+                listOf(
+                    KEY_MQTT_FALLBACK_ENABLED, KEY_P2P_ENABLED, KEY_P2P_ALLOW_RELAY, KEY_BAICHUAN_VIDEO,
+                    KEY_KEEP_ASPECT_RATIO, KEY_DUCK_WHILE_TALKING, KEY_RING_IN_SILENT_MODE,
+                    KEY_NOTIFY_ANSWERED_ELSEWHERE, KEY_WIREGUARD_AUTO_VPN, KEY_SILENT_WHEN_UNREACHABLE,
+                    KEY_TELECOM_CALLS, KEY_SHOW_SYSTEM_CHECK_HINT, KEY_SAVE_RING_SNAPSHOTS,
+                ).associateWith { TYPE_BOOLEAN }
+        }
 
         private const val QR_PREFIX = "dbi1:"
 

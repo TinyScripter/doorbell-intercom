@@ -128,6 +128,39 @@ class PushEncryptionTest {
         assertEquals(config.currentPushRegistration(url, "Pixel"), config.confirmedPushRegistration)
     }
 
+    private fun unregister(url: String, device: String): PushRegistrar.Result {
+        val done = CountDownLatch(1)
+        var result: PushRegistrar.Result? = null
+        PushRegistrar.unregister(context, url, device) {
+            result = it
+            done.countDown()
+        }
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+        return result!!
+    }
+
+    @Test
+    fun unregister_otherDeviceName_keepsConfirmation() {
+        config.pushEndpoint = "https://ntfy.example/upX"
+        config.confirmedPushRegistration = config.currentPushRegistration("http://ha/register", "Pixel")
+        val (url, _) = startServer("""{"status": "ok"}""")
+
+        assertTrue(unregister(url, "Altes Handy").success)
+
+        assertEquals(config.currentPushRegistration("http://ha/register", "Pixel"), config.confirmedPushRegistration)
+    }
+
+    @Test
+    fun unregister_confirmedRegistration_forgetsIt() {
+        config.pushEndpoint = "https://ntfy.example/upX"
+        val (url, _) = startServer("""{"status": "ok"}""")
+        config.confirmedPushRegistration = config.currentPushRegistration(url, "Pixel")
+
+        assertTrue(unregister(url, "Pixel").success)
+
+        assertEquals("", config.confirmedPushRegistration)
+    }
+
     @Test
     fun registrationWithOldAppDaemon_turnsEncryptionOff() {
         config.pushEndpoint = "https://ntfy.example/upX"

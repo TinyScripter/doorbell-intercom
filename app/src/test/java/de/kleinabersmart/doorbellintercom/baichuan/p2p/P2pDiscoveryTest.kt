@@ -149,6 +149,24 @@ class P2pDiscoveryTest {
     }
 
     @Test
+    fun `rejection without addresses is recognised as not registered`() {
+        val relay = relay(cameraId = 1)
+        val register = server { packet, _ ->
+            if (packet is BcUdp.Discovery && P2pXml.type(packet.xml) == "C2R_C") {
+                listOf(BcUdp.Discovery(packet.tid, "<P2P><R2C_C_R><sid>0</sid><rsp>-1</rsp></R2C_C_R></P2P>"))
+            } else emptyList()
+        }
+        val lookup = lookup(register.address, relay.address)
+        try {
+            P2pDiscovery("OFFLINE", allowRelay = true, servers = listOf(lookup.address)).connect(2500)
+            fail("erwartet: P2pException")
+        } catch (e: P2pException) {
+            assertEquals(P2pException.Reason.CAMERA_NOT_REGISTERED, e.reason)
+            assertTrue(e.message!!, e.message!!.contains("rsp -1"))
+        }
+    }
+
+    @Test
     fun `without relay permission and no direct path the connect fails`() {
         val relay = relay(cameraId = 1)
         val register = register(relay.address)

@@ -110,11 +110,9 @@
     <string name="btn_register_device">Jetzt melden</string>
     <string name="btn_unregister_device">Abmelden</string>
     <string name="status_register_url_missing">Bitte zuerst die Registrierungs-URL eintragen</string>
-    <string name="status_register_device_blank">Bitte einen Gerätenamen eintragen</string>
     <string name="status_device_registered">Bei Home Assistant gemeldet (HTTP %1$d) – Pushes verschlüsselt</string>
     <string name="status_device_registered_unencrypted">Bei Home Assistant gemeldet (HTTP %1$d) – Pushes NICHT verschlüsselt (AppDaemon braucht das Paket \"cryptography\")</string>
     <string name="status_device_register_failed">Melden fehlgeschlagen: %1$s</string>
-    <string name="status_device_unregistered">Gerät in Home Assistant abgemeldet – meldet sich beim nächsten App-Start wieder an, solange eine Registrierungs-URL eingetragen ist</string>
     <string name="status_device_unregister_failed">Abmelden fehlgeschlagen: %1$s</string>
     <string name="error_http_code">HTTP %1$d</string>
 
@@ -127,6 +125,9 @@
     <string name="not_reachable_title">Es hat geklingelt – Sie sind nicht im Heimnetz</string>
     <string name="channel_missed">Verpasstes Klingeln</string>
     <string name="missed_title">Verpasstes Klingeln um %1$s</string>
+    <string name="channel_ongoing_call">Laufendes Gespräch</string>
+    <string name="ongoing_call_title">Gespräch mit der Haustür</string>
+    <string name="ongoing_call_text">Tippen, um zum Gespräch zurückzukehren</string>
     <string name="status_vpn_permission_granted">VPN-Steuerung erlaubt</string>
     <string name="status_vpn_permission_denied">VPN-Steuerung nicht erlaubt – ist WireGuard installiert?</string>
     <string name="status_vpn_connecting">Baue VPN auf …</string>
@@ -267,4 +268,15 @@
     <string name="setup_done_title">Alles bereit</string>
     <string name="setup_almost_done_title">Fast geschafft</string>
     <string name="setup_done_text">Alle Einstellungen lassen sich später unter Einstellungen ändern. Dort ist auch dieser Assistent jederzeit wieder aufrufbar.</string>
+    <!-- Klingel-Protokoll: verschlüsselter Push mit zu alter Ring-ID (Zeitstempel), z. B. wiederholt eingespielt. -->
+    <string name="ring_log_stale">ignoriert (zu alt: %1$d s, ID %2$s)</string>
+    <!-- Korrekturen Einstellungen: Abmelden bleibt bestehen, QR-Scanner ohne Kamera-Berechtigung, leeres Baichuan-Standbild. -->
+    <string name="status_device_unregistered_stays">Gerät in Home Assistant abgemeldet – bleibt abgemeldet, bis Sie es wieder melden oder Registrierungs-URL bzw. Gerätenamen ändern</string>
+    <string name="status_qr_camera_permission">Zum Scannen braucht die App Zugriff auf die Kamera – bitte in den App-Einstellungen erlauben</string>
+    <string name="test_snapshot_empty">leeres Bild</string>
+    <string name="status_video_decoder_failed">Das Live-Bild lässt sich auf diesem Gerät nicht dekodieren (Videoformat nicht unterstützt?)</string>
+    <!-- Korrekturen Anruf: Klingeln, das erst nach „anderswo angenommen“ ankommt. -->
+    <string name="ring_log_answered_before_ring">ignoriert (schon auf einem anderen Gerät angenommen, ID %1$s)</string>
+    <!-- Korrekturen Einstellungen: Import mit Portnummern außerhalb des Bereichs. -->
+    <string name="status_settings_imported_invalid_ports">Einstellungen importiert – ungültige Portnummern (erlaubt: 1–65535) wurden nicht übernommen; es gilt der bisherige Wert bzw. der Standard</string>
 </resources>

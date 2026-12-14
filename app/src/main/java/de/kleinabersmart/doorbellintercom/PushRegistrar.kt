@@ -3,6 +3,7 @@ package de.kleinabersmart.doorbellintercom
 import android.app.Activity
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.unifiedpush.android.connector.UnifiedPush
@@ -30,6 +31,10 @@ object PushRegistrar {
 
     private const val TAG = "PushRegistrar"
 
+    /** Wiederholungen von [sendWithRetry]: 30 s, 1 min, 2 min … bis 64 min, zusammen gut zwei Stunden. */
+    private const val MAX_SEND_ATTEMPTS = 8
+    private const val FIRST_RETRY_DELAY_MS = 30_000L
+
     /**
      * [code] ist der HTTP-Status oder -1, falls keine Antwort kam ([error] nennt dann den Grund).
      * [body] ist die Antwort des Endpunkts (bei Fehlern dessen Fehlermeldung).
@@ -48,11 +53,16 @@ object PushRegistrar {
         }
     }
 
-    /** Anmelden beim Verteiler und den bekannten Endpunkt an Home Assistant melden – nur mit Registrierungs-URL. */
-    fun start(activity: Activity) {
-        if (AppConfig(activity).registrationUrl.isBlank()) return
+    /**
+     * Anmelden beim Verteiler und den bekannten Endpunkt an Home Assistant melden – nur mit
+     * Registrierungs-URL und nicht nach einem Abmelden durch den Nutzer (AppConfig.isPushUnregisteredByUser).
+     * [onResult] wie bei [registerCurrentEndpoint] (Hintergrund-Thread).
+     */
+    fun start(activity: Activity, onResult: ((Result) -> Unit)? = null) {
+        val config = AppConfig(activity)
+        if (config.registrationUrl.isBlank() || config.isPushUnregisteredByUser) return
         ensureRegistered(activity)
-        registerCurrentEndpoint(activity)
+        registerCurrentEndpoint(activity, onResult = onResult)
     }
 
     /**
@@ -96,12 +106,43 @@ object PushRegistrar {
         }
     }
 
+    /**
+     * Wie [send] mit den gespeicherten Werten, aber ohne Antwort (Home Assistant nicht erreichbar,
+     * etwa unterwegs bei einer URL nur im Heimnetz) oder bei Serverfehler mit wachsendem Abstand
+     * erneut – solange die Werte noch aktuell und unbestätigt sind. Für neue Endpunkte aus dem
+     * Hintergrund (DoorbellPushService); endet der Prozess vorher, holt [start] es beim App-Start nach.
+     */
+    fun sendWithRetry(context: Context, attempt: Int = 1) {
+        val appContext = context.applicationContext
+        val config = AppConfig(appContext)
+        val registration = config.currentPushRegistration()
+        send(appContext, config.registrationUrl, config.deviceName) { result ->
+            val retryable = result.code == -1 || result.code >= 500
+            if (result.success || !retryable || attempt >= MAX_SEND_ATTEMPTS) return@send
+            appContext.appContainer.appScope.launch {
+                delay(FIRST_RETRY_DELAY_MS shl (attempt - 1))
+                // Inzwischen anders gemeldet (Einstellungen, neuer Endpunkt): dieser Versuch ist überholt.
+                val current = AppConfig(appContext)
+                if (current.currentPushRegistration() == registration && !current.isPushRegistrationConfirmed &&
+                    !current.isPushUnregisteredByUser
+                ) {
+                    sendWithRetry(appContext, attempt + 1)
+                }
+            }
+        }
+    }
+
     /** Entfernt dieses Gerät aus der Geräteliste in Home Assistant. */
     fun unregister(context: Context, url: String, device: String, onResult: ((Result) -> Unit)? = null) {
         if (url.isBlank()) return
         val body = JSONObject().put("device", device).put("action", "unregister").toString()
         post(context, url, body) { result ->
-            if (result.success) AppConfig(context).confirmedPushRegistration = ""
+            // Nur die bestätigte Meldung vergessen, wenn genau sie (URL und Name, gleich mit welchem
+            // Endpunkt) abgemeldet wurde – nicht bei einem abweichenden Gerätenamen oder einer anderen URL.
+            val config = AppConfig(context)
+            if (result.success && config.confirmedPushTarget == (url to device)) {
+                config.confirmedPushRegistration = ""
+            }
             onResult?.invoke(result)
         }
     }

@@ -242,6 +242,8 @@ class CameraSettingsScreenTest {
             assertEquals("slider $sliderTag set to $input", update(before, expected), state)
             node(sliderTag).assertRangeInfoEquals(ProgressBarRangeInfo(expected.toFloat(), range, 18))
             node(labelTag).assertTextEquals(str(labelRes, expected))
+            // TalkBack reads name and real value ("…: 300 %") instead of a percentage of the range.
+            node(sliderTag).assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, str(labelRes, expected)))
         }
     }
 

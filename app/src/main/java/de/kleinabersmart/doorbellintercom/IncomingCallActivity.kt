@@ -1,14 +1,19 @@
 package de.kleinabersmart.doorbellintercom
 
+import android.Manifest
 import android.app.KeyguardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import de.kleinabersmart.doorbellintercom.ui.components.VideoLayer
@@ -51,6 +56,19 @@ class IncomingCallActivity : AppCompatActivity() {
     /** Zuletzt angezeigter Zustand: nur ein Wechsel schaltet die Ansicht um (z. B. Sprechen beim Annehmen). */
     private var shown: CallState? = null
 
+    /** Im Hintergrund angenommen: Sprechen beim nächsten onStart nachholen (siehe showCall). */
+    private var talkOnStart = false
+
+    /**
+     * Mikrofon-Berechtigung direkt hier erfragen (z. B. beim Start abgelehnt): danach sprechen,
+     * sofern das Gespräch noch läuft. Abgelehnt meldet startTalk "Berechtigung erforderlich".
+     */
+    private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        if ((shown as? CallState.Active)?.held == false && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            intercom.startTalk()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         calls = appContainer.callController
@@ -68,9 +86,10 @@ class IncomingCallActivity : AppCompatActivity() {
         liveView = LiveViewController(
             activity = this,
             playerView = playerView,
-            onStatus = ::showStatus,
+            onStatus = ::showLiveStatus,
             reportConnection = false,
-            muted = true
+            muted = true,
+            onConnected = ::clearLiveStatus
         )
         intercom = IntercomControls(
             context = this,
@@ -112,7 +131,9 @@ class IncomingCallActivity : AppCompatActivity() {
         // Ablauf schließen und damit den VPN-Tunnel freigeben. Der erste Wert kommt sofort.
         lifecycleScope.launch { calls.state.collect(::render) }
 
-        acceptIfRequested(intent)
+        // Nur beim ersten Start: nach einer Neuerstellung (z. B. Dunkelmodus) stammt der Intent noch
+        // vom früheren "Annehmen" und würde sonst ein inzwischen neues Klingeln ungefragt annehmen.
+        if (savedInstanceState == null) acceptIfRequested(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -130,6 +151,10 @@ class IncomingCallActivity : AppCompatActivity() {
         super.onStart()
         calls.onCallScreenStarted()
         liveView.start()
+        if (talkOnStart) {
+            talkOnStart = false
+            if ((shown as? CallState.Active)?.held == false) startTalk()
+        }
     }
 
     override fun onStop() {
@@ -144,6 +169,8 @@ class IncomingCallActivity : AppCompatActivity() {
         super.onDestroy()
         // Zurück oder Schließen aus anderem Grund: gilt als Ablehnen bzw. Auflegen.
         if (isFinishing) calls.leave(shown?.seq)
+        // Falls ein Gespräch im Hintergrund doch noch Sprechen gestartet hat: nie über das Ende hinaus.
+        intercom.stopTalk()
         liveView.releaseVpn()
     }
 
@@ -154,8 +181,9 @@ class IncomingCallActivity : AppCompatActivity() {
             CallState.Idle -> finishAndRemoveTask()
             is CallState.Ringing -> if (previous !is CallState.Ringing || previous.seq != state.seq) showRinging()
             is CallState.Active -> {
-                if (previous !is CallState.Active) showCall()
+                // Vor showCall (Ton an): sonst holte sich der Ton eines Systemanrufs kurz den Medien-Fokus.
                 liveView.voiceCall = state.systemCall
+                if (previous !is CallState.Active) showCall()
                 if (state.held != ((previous as? CallState.Active)?.held ?: false)) showHeld(state.held)
                 if (state.rangAgain) showStatus(getString(R.string.status_rang_again))
             }
@@ -164,6 +192,7 @@ class IncomingCallActivity : AppCompatActivity() {
 
     /** Auch nach einem liegen gelassenen Gespräch, wenn es erneut klingelt (siehe CallController.onCallScreenStarted). */
     private fun showRinging() {
+        talkOnStart = false
         intercom.stopTalk()
         liveView.muted = true
         uiState.update {
@@ -188,8 +217,14 @@ class IncomingCallActivity : AppCompatActivity() {
                 doorConfirm = null
             )
         }
-        // Wie beim Telefon: nach dem Annehmen ist man sofort zu hören.
-        intercom.startTalk()
+        // Wie beim Telefon: nach dem Annehmen ist man sofort zu hören – aber nur bei sichtbarem
+        // Bildschirm. Angenommen über Uhr oder Headset, während er im Hintergrund liegt, beginnt das
+        // Sprechen erst, wenn er wieder zu sehen ist (sonst liefe das Mikrofon unbemerkt weiter).
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            startTalk()
+        } else {
+            talkOnStart = true
+        }
 
         // Ab jetzt nicht mehr über dem Sperrbildschirm anzeigen: sperrt man
         // das Handy während des Gesprächs, ist "Tür öffnen" nicht mehr ohne
@@ -206,8 +241,19 @@ class IncomingCallActivity : AppCompatActivity() {
             // Gehalten (Telefonat): Tippen setzt fort und startet danach das Sprechen.
             talkAfterResume = true
             calls.requestResume()
+        } else if (uiState.value.talking) {
+            intercom.stopTalk()
         } else {
-            intercom.toggleTalk()
+            startTalk()
+        }
+    }
+
+    /** Wie intercom.startTalk, fragt aber vorher nach der fehlenden Mikrofon-Berechtigung. */
+    private fun startTalk() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            intercom.startTalk()
+        } else {
+            micPermission.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
@@ -223,7 +269,10 @@ class IncomingCallActivity : AppCompatActivity() {
             showStatus(getString(R.string.status_call_held))
         } else {
             showStatus(getString(R.string.status_connected))
-            if (talkAfterResume) intercom.startTalk()
+            // Fortgesetzt, während der Bildschirm im Hintergrund liegt: erst beim nächsten onStart sprechen.
+            if (talkAfterResume) {
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) startTalk() else talkOnStart = true
+            }
             talkAfterResume = false
         }
     }
@@ -267,6 +316,32 @@ class IncomingCallActivity : AppCompatActivity() {
 
     private fun showStatus(message: String) {
         uiState.update { it.copy(statusText = message) }
+    }
+
+    /** Zuletzt vom Live-Bild gemeldeter Fehler bzw. „Baue VPN auf …“ (siehe [clearLiveStatus]). */
+    private var liveStatus: String? = null
+
+    private fun showLiveStatus(message: String) {
+        liveStatus = message
+        showStatus(message)
+    }
+
+    /**
+     * Live-Bild (wieder) verbunden: eine noch angezeigte Meldung des Live-Bilds weicht dem Status
+     * des Anrufs. Was inzwischen anderes dort steht (z. B. „Tür geöffnet“), bleibt.
+     */
+    private fun clearLiveStatus() {
+        val message = liveStatus ?: return
+        liveStatus = null
+        if (uiState.value.statusText != message) return
+        showStatus(
+            getString(
+                when (val state = shown) {
+                    is CallState.Active -> if (state.held) R.string.status_call_held else R.string.status_connected
+                    else -> R.string.incoming_call_title
+                }
+            )
+        )
     }
 
     /**

@@ -80,6 +80,62 @@ class AppConfigTest {
     }
 
     @Test
+    fun setupWizardShown_existingP2pOnlyOrPushInstall() {
+        config.cameraUid = "95270000ABCDEFGH"
+        assertTrue("Nur P2P, ohne Adresse", config.setupWizardShown)
+
+        config.cameraUid = ""
+        config.registrationUrl = "http://ha/api/appdaemon/doorbell_push"
+        assertTrue("Nur Push eingerichtet", config.setupWizardShown)
+    }
+
+    @Test
+    fun setupWizard_firstRunUsesGivenLauncher() {
+        val launched = mutableListOf<android.content.Intent>()
+
+        assertTrue(SetupWizard.startOnFirstRun(context) { launched += it })
+
+        assertEquals(SetupWizardActivity::class.java.name, launched.single().component?.className)
+        assertEquals(0, launched.single().getIntExtra(SetupWizard.EXTRA_STEP, -1))
+    }
+
+    /** Bis 1.0.4 gab es keine Bestätigung; wer schon gemeldet war, soll keine Warnung bekommen. */
+    @Test
+    fun pushRegistration_existingInstallCountsAsConfirmedOnce() {
+        devicePrefs().edit { clear() }
+        devicePrefs().edit { putString("push_endpoint", "https://ntfy.example/up") }
+        settingsPrefs().edit { putString("fcm_token_url", "http://ha/register") }
+
+        val updated = AppConfig(context)
+
+        assertTrue(updated.isPushRegistrationConfirmed)
+        // Danach zählt nur noch die echte Bestätigung.
+        updated.confirmedPushRegistration = ""
+        assertFalse(AppConfig(context).isPushRegistrationConfirmed)
+    }
+
+    @Test
+    fun pushRegistration_freshInstallNotConfirmedWithoutAnswer() {
+        config.registrationUrl = "http://ha/register"
+        config.pushEndpoint = "https://ntfy.example/up"
+
+        assertFalse(AppConfig(context).isPushRegistrationConfirmed)
+    }
+
+    @Test
+    fun ipv6Host_storedWithoutBrackets_bracketedInUrls() {
+        settingsPrefs().edit { putString("camera_host", "[fe80::1]") }
+        config.cameraUsername = "admin"
+        config.cameraPassword = "pw"
+
+        assertEquals("fe80::1", config.cameraHost)
+        assertEquals("rtsp://admin:pw@[fe80::1]:554/h264Preview_01_main", config.rtspUrl())
+        assertEquals("[fe80::1]", AppConfig.urlHost("fe80::1"))
+        assertEquals("[fe80::1]", AppConfig.urlHost("[fe80::1]"))
+        assertEquals("192.168.1.10", AppConfig.urlHost("192.168.1.10"))
+    }
+
+    @Test
     fun setupWizard_startsOnlyOnFirstRun() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
 
@@ -191,6 +247,50 @@ class AppConfigTest {
         assertEquals("192.168.1.10", config.cameraHost)
     }
 
+    /** Sonst läse getInt später einen String und die App stürzte bei jedem Start. */
+    @Test
+    fun import_rejectsWrongTypeForKnownSetting_withoutChangingAnything() {
+        config.mqttPort = 1883
+        val json = """{"format":"doorbell-intercom-settings","version":1,
+            "settings":{"mqtt_port":"1883"},"types":{"mqtt_port":"string"}}"""
+
+        assertThrows(IllegalArgumentException::class.java) { config.importFromJson(json) }
+
+        assertEquals(1883, config.mqttPort)
+    }
+
+    @Test
+    fun emptyFields_fallBackToDefaults() {
+        config.mqttTopic = ""
+        config.cameraUsername = " "
+        config.cameraRtspPath = ""
+
+        assertEquals("doorbell/ring", config.mqttTopic)
+        assertEquals("admin", config.cameraUsername)
+        assertEquals("h264Preview_01_main", config.cameraRtspPath)
+    }
+
+    /** Die Einstellungsseite speichert ein geleertes Feld mehrfach; es darf nur einen Standardnamen geben. */
+    @Test
+    fun emptyDeviceName_createsOneStableDefaultName() {
+        config.deviceName = "Küche"
+
+        config.deviceName = ""
+        val first = config.deviceName
+        config.deviceName = ""
+        config.deviceName = "  "
+
+        assertNotEquals("Küche", first)
+        assertEquals(first, config.deviceName)
+        assertEquals(first, AppConfig(context).deviceName)
+    }
+
+    @Test
+    fun micGain_isClampedToSliderRange() {
+        config.micGainPercent = 99_999
+        assertEquals(AppConfig.MIC_GAIN_MAX_PERCENT, config.micGainPercent)
+    }
+
     @Test
     fun import_rejectsUnknownType() {
         val json = """{"format":"doorbell-intercom-settings","version":1,
@@ -217,9 +317,18 @@ class AppConfigTest {
         assertThrows(IllegalArgumentException::class.java) { config.importFromQrPayload("https://example.com") }
     }
 
+    /** Install times as the package manager reports them (Robolectric: both 0, like a fresh install). */
+    private fun setInstallTimes(firstInstall: Long, lastUpdate: Long) {
+        shadowOf(context.packageManager).getInternalMutablePackageInfo(context.packageName).apply {
+            firstInstallTime = firstInstall
+            lastUpdateTime = lastUpdate
+        }
+    }
+
     /** Bis 1.0.1 lagen die Gerätedaten in der Einstellungs-Datei. */
     @Test
     fun migration_movesDeviceKeysOutOfSettings() {
+        setInstallTimes(firstInstall = 1_000, lastUpdate = 2_000)
         settingsPrefs().edit {
             putString("device_name", "Altgerät")
             putString("push_endpoint", "https://ntfy.example/old")
@@ -235,6 +344,49 @@ class AppConfigTest {
         assertFalse(settingsPrefs().contains("device_name"))
         assertFalse(settingsPrefs().contains("push_endpoint"))
         assertEquals("192.168.1.10", migrated.cameraHost)
+    }
+
+    /** A backup of a phone with 1.0.1 restored onto a new phone: its device name must not come along. */
+    @Test
+    fun migration_restoredBackupOnFreshInstall_dropsOldPhonesDeviceData() {
+        setInstallTimes(firstInstall = 1_000, lastUpdate = 1_000)
+        settingsPrefs().edit {
+            putString("device_name", "Altes Handy")
+            putString("push_endpoint", "https://ntfy.example/old")
+            putString("camera_host", "192.168.1.10")
+        }
+        devicePrefs().edit { clear() }
+
+        val restored = AppConfig(context)
+
+        assertNotEquals("Altes Handy", restored.deviceName)
+        assertEquals("", restored.pushEndpoint)
+        assertFalse(settingsPrefs().contains("device_name"))
+        assertFalse(settingsPrefs().contains("push_endpoint"))
+        assertEquals("Einstellungen bleiben", "192.168.1.10", restored.cameraHost)
+    }
+
+    /** Sonst meldete PushRegistrar.start das Gerät beim nächsten App-Start gleich wieder an. */
+    @Test
+    fun pushUnregisteredByUser_untilUrlOrNameChangesOrRegisteredAgain() {
+        config.registrationUrl = "http://ha/register"
+        config.deviceName = "Pixel"
+        assertFalse(config.isPushUnregisteredByUser)
+        val before = config.snapshot()
+
+        config.markPushUnregisteredByUser("http://ha/register", "Pixel")
+
+        assertTrue(AppConfig(context).isPushUnregisteredByUser)
+        assertEquals("Kein Änderungs-Toast", before, config.snapshot())
+        config.deviceName = "Pixel Küche"
+        assertFalse("Anderer Name: neue Meldung", config.isPushUnregisteredByUser)
+        config.deviceName = "Pixel"
+        config.registrationUrl = "http://ha2/register"
+        assertFalse("Andere URL: neue Meldung", config.isPushUnregisteredByUser)
+        config.registrationUrl = "http://ha/register"
+        assertTrue(config.isPushUnregisteredByUser)
+        config.clearPushUnregisteredByUser()
+        assertFalse(config.isPushUnregisteredByUser)
     }
 
     @Test
@@ -305,6 +457,22 @@ class AppConfigTest {
         assertNull(RingSnapshotStore.existingFile(context, "ring_orphan.jpg"))
     }
 
+    /** RingSnapshotStore.save may be writing it right now; only an old one is a leftover. */
+    @Test
+    fun deleteUnreferencedRingSnapshots_keepsTempFileInProgress() {
+        val dir = java.io.File(context.noBackupFilesDir, "ring_snapshots").apply { mkdirs() }
+        val writing = java.io.File(dir, "ring_2.jpg.tmp").apply { writeText("x") }
+        val leftover = java.io.File(dir, "ring_1.jpg.tmp").apply {
+            writeText("x")
+            setLastModified(System.currentTimeMillis() - 60 * 60 * 1000L)
+        }
+
+        config.deleteUnreferencedRingSnapshots()
+
+        assertTrue(writing.exists())
+        assertFalse(leftover.exists())
+    }
+
     @Test
     fun ringSnapshotStore_rejectsNamesOutsideItsFolder() {
         val bitmap = Bitmap.createBitmap(4, 3, Bitmap.Config.ARGB_8888)
@@ -330,6 +498,71 @@ class AppConfigTest {
         assertEquals(AppConfig.RING_DURATION_MIN_SECONDS, config.ringDurationSeconds)
         config.ringDurationSeconds = 500
         assertEquals(AppConfig.RING_DURATION_MAX_SECONDS, config.ringDurationSeconds)
+    }
+
+    /** A hand-edited file must not leave a port the MQTT client or the camera connection cannot use. */
+    @Test
+    fun import_portOutOfRange_keepsCurrentValueAndIsReported() {
+        config.mqttPort = 1884
+        val json = JSONObject(config.exportToJson()).apply {
+            getJSONObject("settings").put("mqtt_port", 99999).put("camera_bc_port", 0)
+            getJSONObject("types").put("mqtt_port", "int").put("camera_bc_port", "int")
+        }.toString()
+
+        val rejected = config.importFromJson(json)
+
+        assertEquals(setOf("mqtt_port", "camera_bc_port"), rejected)
+        assertEquals("current value kept", 1884, config.mqttPort)
+        assertEquals("never set: default", AppConfig.DEFAULT_CAMERA_BC_PORT, config.cameraBcPort)
+    }
+
+    @Test
+    fun import_portTooLargeForInt_isRejectedNotTruncated() {
+        val json = JSONObject(config.exportToJson()).apply {
+            getJSONObject("settings").put("mqtt_port", (1L shl 32) + 1883)
+            getJSONObject("types").put("mqtt_port", "int")
+        }.toString()
+
+        assertEquals(setOf("mqtt_port"), config.importFromJson(json))
+        assertEquals(AppConfig.DEFAULT_MQTT_PORT, config.mqttPort)
+    }
+
+    @Test
+    fun import_validPorts_takenOverWithoutReport() {
+        config.mqttPort = 8883
+        config.cameraBcPort = 9001
+        val json = config.exportToJson()
+        settingsPrefs().edit { clear() }
+
+        assertEquals(emptySet<String>(), config.importFromJson(json))
+        assertEquals(8883, config.mqttPort)
+        assertEquals(9001, config.cameraBcPort)
+    }
+
+    /** The connection test uses the same defaults for empty fields as the stored settings. */
+    @Test
+    fun effectiveCameraValues_matchGetterDefaults() {
+        config.cameraUsername = "  "
+        config.cameraRtspPath = ""
+        assertEquals(config.cameraUsername, AppConfig.effectiveCameraUsername(" "))
+        assertEquals("admin", config.cameraUsername)
+        assertEquals(config.cameraRtspPath, AppConfig.effectiveCameraRtspPath(""))
+        assertEquals("h264Preview_01_main", config.cameraRtspPath)
+        assertEquals("viewer", AppConfig.effectiveCameraUsername(" viewer "))
+        assertEquals("h264Preview_01_sub", AppConfig.effectiveCameraRtspPath(" //h264Preview_01_sub "))
+        assertEquals("h264Preview_01_main", AppConfig.effectiveCameraRtspPath("//"))
+    }
+
+    @Test
+    fun confirmedPushTarget_isUrlAndNameOfLastConfirmedRegistration() {
+        assertNull(config.confirmedPushTarget)
+        config.confirmedPushRegistration = config.currentPushRegistration("https://ha/reg", "Old name", "https://e/1")
+        config.deviceName = "New name"
+
+        assertEquals("https://ha/reg" to "Old name", config.confirmedPushTarget)
+
+        config.confirmedPushRegistration = ""
+        assertNull(config.confirmedPushTarget)
     }
 
     @Test

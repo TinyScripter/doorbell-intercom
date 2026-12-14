@@ -6,6 +6,7 @@ import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -30,7 +31,9 @@ class BaichuanAuthError(message: String, cause: Throwable? = null) : IOException
 class BcConnection(
     private val transport: BcTransport,
     private val username: String,
-    private val password: String
+    private val password: String,
+    /** Siehe [write]; nur Tests kürzen ihn. */
+    private val writeTimeoutMs: Long = WRITE_TIMEOUT_MS
 ) : Closeable {
 
     enum class Encryption { NONE, BC, AES, FULL_AES }
@@ -84,8 +87,12 @@ class BcConnection(
     private val lastMsgNum = AtomicInteger(0)
     private val byMsgNum = ConcurrentHashMap<Int, Subscription>()
     private val byCmdId = ConcurrentHashMap<Int, Subscriber>()
-    /** Nachrichtennummern, deren Folgepakete ohne Extension trotzdem Binärdaten sind (Video). */
-    private val binaryMsgNums: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+    /**
+     * Nachrichtennummer und Kommando ([binaryKey]) von Folgen, deren Pakete ohne Extension trotzdem
+     * Binärdaten sind (Video). Mit Kommando, damit Bilddaten der Kamera (z. B. Standbild unter einer
+     * eigenen Nummer) nicht die Antwort auf eine unserer Anfragen mit derselben Nummer verfälschen.
+     */
+    private val binaryKeys: MutableSet<Long> = ConcurrentHashMap.newKeySet()
     private var reader: Thread? = null
     private val shutDown = AtomicBoolean(false)
     /** [System.nanoTime] der letzten empfangenen Nachricht. */
@@ -132,7 +139,23 @@ class BcConnection(
     fun requestUid(): String? =
         BcXml.value(request(CMD_UID, 0, "").xml, "uid")?.trim()?.takeIf { it.isNotEmpty() }
 
-    fun newMsgNum(): Int = lastMsgNum.incrementAndGet() and 0xFFFF
+    /**
+     * Nächste freie Nachrichtennummer. Nach dem Überlauf (16 Bit, Gegensprechen verbraucht eine je
+     * Paket) werden Nummern übersprungen, die noch abonniert sind (z. B. ein laufendes Live-Bild);
+     * eine wiederverwendete Nummer verliert ihre alte Binär-Markierung, sonst würde die XML-Antwort
+     * auf die neue Anfrage als Binärdaten gelesen.
+     */
+    fun newMsgNum(): Int {
+        while (true) {
+            val msgNum = lastMsgNum.incrementAndGet() and 0xFFFF
+            if (byMsgNum.containsKey(msgNum)) continue
+            forgetBinary(msgNum)
+            return msgNum
+        }
+    }
+
+    /** Millisekunden seit der letzten empfangenen Nachricht (gleich welcher Art). */
+    val silentForMs: Long get() = (System.nanoTime() - lastReceivedAt) / 1_000_000
 
     /** Nachrichten mit [msgNum] und einem der [cmdIds] an [subscriber]; ersetzt ein früheres Abo. */
     fun subscribe(msgNum: Int, cmdIds: Set<Int>, subscriber: Subscriber) {
@@ -141,7 +164,11 @@ class BcConnection(
 
     fun unsubscribe(msgNum: Int) {
         byMsgNum.remove(msgNum)
-        binaryMsgNums.remove(msgNum)
+        forgetBinary(msgNum)
+    }
+
+    private fun forgetBinary(msgNum: Int) {
+        binaryKeys.removeIf { (it and 0xFFFFFFFFL).toInt() == msgNum }
     }
 
     /** Nachrichten mit [cmdId], die keinem Nummern-Abo gehören, an [subscriber]. */
@@ -266,7 +293,7 @@ class BcConnection(
         var error: IOException? = null
         try {
             while (!shutDown.get()) {
-                val message = readMessage()
+                val message = readMessage(strict = false)
                 lastReceivedAt = System.nanoTime()
                 dispatch(message)
             }
@@ -296,21 +323,39 @@ class BcConnection(
         }
     }
 
-    private fun readMessage(): Message {
+    /**
+     * Liest die nächste Nachricht. Mit [strict] (Login) wirft ein nicht entschlüsselbarer Inhalt;
+     * sonst (Lese-Thread) wird er nur protokolliert und als leer weitergegeben – eine einzelne
+     * unerwartete Nachricht soll nicht Live-Bild, Gegensprechen und Standbild zugleich beenden.
+     * Der Rahmen ist durch die Länge im Kopf ohnehin gesichert.
+     */
+    private fun readMessage(strict: Boolean = true): Message {
         val input = transport.input
         val header = BcWire.readHeader(input)
         val body = BcWire.readExactly(header.bodyLen, input)
         val extRaw = body.copyOfRange(0, header.payloadOffset)
         val payloadRaw = body.copyOfRange(header.payloadOffset, body.size)
 
-        val extension = if (extRaw.isEmpty()) null else decodeXml(extRaw, header.channelId, encryption)
-        if (extension != null && BcXml.value(extension, "binaryData") == "1") binaryMsgNums.add(header.msgNum)
-        val binary = header.msgNum in binaryMsgNums && header.cmdId != CMD_LOGIN
+        fun xml(raw: ByteArray, enc: Encryption, what: String): String? = try {
+            decodeXml(raw, header.channelId, enc)
+        } catch (e: IOException) {
+            if (strict) throw e
+            Log.w(TAG, "$what von cmd ${header.cmdId}, Nr. ${header.msgNum} nicht lesbar, ignoriert: ${e.message}")
+            null
+        }
+
+        val extension = if (extRaw.isEmpty()) null else xml(extRaw, encryption, "Extension")
+        val key = binaryKey(header.cmdId, header.msgNum)
+        when (extension?.let { BcXml.value(it, "binaryData") }) {
+            "1" -> binaryKeys.add(key)
+            "0" -> binaryKeys.remove(key)
+        }
+        val binary = key in binaryKeys && header.cmdId != CMD_LOGIN
 
         val payload = when {
             payloadRaw.isEmpty() -> payloadRaw
             binary -> decodeBinary(payloadRaw, extension)
-            else -> decodeXml(payloadRaw, header.channelId, payloadEncryption(header)).toByteArray(Charsets.UTF_8)
+            else -> xml(payloadRaw, payloadEncryption(header), "Inhalt")?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
         }
         return Message(header, extension, payload, binary)
     }
@@ -328,13 +373,8 @@ class BcConnection(
      * Binärdaten sind nur bei voller AES-Verschlüsselung verschlüsselt, und dann nur die ersten
      * `encryptLen` Bytes, die die Extension angibt (Neolink bc/de.rs).
      */
-    private fun decodeBinary(raw: ByteArray, extension: String?): ByteArray {
-        val encryptLen = extension?.let { BcXml.value(it, "encryptLen") }?.toIntOrNull()
-        val key = aesKey
-        if (encryption != Encryption.FULL_AES || encryptLen == null || key == null) return raw
-        val decrypted = BaichuanCrypto.aesDecrypt(key, raw)
-        return decrypted.copyOf(encryptLen.coerceIn(0, decrypted.size))
-    }
+    private fun decodeBinary(raw: ByteArray, extension: String?): ByteArray =
+        decodeBinary(raw, extension, encryption, aesKey)
 
     /**
      * Entschlüsselt XML mit [primary]; ergibt das kein XML, die übrigen Verfahren der Reihe nach –
@@ -371,12 +411,30 @@ class BcConnection(
 
     private fun write(header: BcHeader, ext: ByteArray, body: ByteArray) {
         synchronized(writeLock) {
-            val out = transport.output
-            out.write(BcWire.write(header))
-            out.write(ext)
-            out.write(body)
-            out.flush()
+            // Java-Sockets kennen keinen Schreib-Timeout: Ist die Kamera still weg (WLAN aus) und der
+            // Sendepuffer voll, bliebe write() bis zum TCP-Abbruch (~15 min) hängen – samt writeLock,
+            // also auch Gegensprechen, Keepalive und Lebenszeichen-Anfragen. Dann die Verbindung
+            // schließen: das löst write() mit einer IOException, der Lese-Thread meldet das Ende.
+            val guard = WRITE_WATCHDOG.schedule(::onWriteStuck, writeTimeoutMs, TimeUnit.MILLISECONDS)
+            try {
+                val out = transport.output
+                out.write(BcWire.write(header))
+                out.write(ext)
+                out.write(body)
+                out.flush()
+            } finally {
+                guard.cancel(false)
+            }
         }
+    }
+
+    /** Auf dem Watchdog-Thread; mit Fehler, damit die Abonnenten nicht ein gewolltes Ende annehmen. */
+    private fun onWriteStuck() {
+        Log.w(TAG, "Schreiben an ${transport.description} hängt seit $writeTimeoutMs ms, schließe die Verbindung")
+        // Erst benachrichtigen, dann schließen: sonst käme der Lese-Thread mit "ohne Fehler" zuvor.
+        shutDown.set(true)
+        shutdown(SocketTimeoutException("Baichuan: Kamera nimmt keine Daten mehr an"))
+        closeQuietly()
     }
 
     private fun closeQuietly() {
@@ -396,7 +454,7 @@ class BcConnection(
         val subscribers = byMsgNum.values.map { it.subscriber } + byCmdId.values
         byMsgNum.clear()
         byCmdId.clear()
-        binaryMsgNums.clear()
+        binaryKeys.clear()
         subscribers.distinct().forEach { it.onClosed(error) }
         onClosed?.invoke(error)
     }
@@ -414,9 +472,31 @@ class BcConnection(
         const val CONNECT_TIMEOUT_MS = 5000
         private const val LOGIN_TIMEOUT_MS = 8000
         const val REQUEST_TIMEOUT_MS = 8000L
+        /** Länger dauert ein Schreibvorgang nur, wenn die Gegenstelle nichts mehr annimmt. */
+        internal const val WRITE_TIMEOUT_MS = 10_000L
+
+        /** Ein Thread für alle Verbindungen; die Aufgabe je Schreibvorgang wird danach gleich entfernt. */
+        private val WRITE_WATCHDOG = ScheduledThreadPoolExecutor(1) { runnable ->
+            Thread(runnable, "BaichuanWriteWatchdog").apply { isDaemon = true }
+        }.apply { removeOnCancelPolicy = true }
+
+        private fun binaryKey(cmdId: Int, msgNum: Int): Long = (cmdId.toLong() shl 32) or (msgNum.toLong() and 0xFFFFFFFFL)
 
         /** 200 = OK, 201 = letztes Paket einer Folge, 300 = OK mit Hinweis. */
         private val SUCCESS_CODES = setOf(200, 201, 300)
+
+        /**
+         * Entschlüsselt die ersten `encryptLen` Bytes und hängt den unverschlüsselten Rest
+         * unverändert an (Neolink bc/de.rs). Ohne `encryptLen` sind Binärdaten unverschlüsselt.
+         */
+        internal fun decodeBinary(raw: ByteArray, extension: String?, encryption: Encryption, key: ByteArray?): ByteArray {
+            val encryptLen = extension?.let { BcXml.value(it, "encryptLen") }?.toIntOrNull()
+            if (encryption != Encryption.FULL_AES || encryptLen == null || key == null) return raw
+            val n = encryptLen.coerceIn(0, raw.size)
+            if (n == 0) return raw
+            val decrypted = BaichuanCrypto.aesDecrypt(key, raw.copyOfRange(0, n))
+            return if (n == raw.size) decrypted else decrypted + raw.copyOfRange(n, raw.size)
+        }
 
         internal fun checkResponse(message: Message) {
             if (message.header.headerLen == 24 && message.responseCode !in SUCCESS_CODES) {

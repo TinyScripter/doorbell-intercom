@@ -76,7 +76,9 @@ object SystemCheck {
      * Assistant gemeldet) oder MQTT. Fehlt beides, erfährt das Handy nie vom Klingeln.
      */
     private fun ringPathIssues(context: Context, config: AppConfig): List<Issue> {
-        val pushConfigured = config.registrationUrl.isNotBlank()
+        // Bewusst abgemeldet ("Abmelden") gilt wie kein Push: kein Dauerbefund "nicht gemeldet"
+        // samt Hinweis auf dem Startbildschirm. Fehlt dann auch MQTT, bleibt "kein Klingel-Weg".
+        val pushConfigured = config.registrationUrl.isNotBlank() && !config.isPushUnregisteredByUser
         val mqttConfigured = config.mqttFallbackEnabled && config.mqttHost.isNotBlank()
         if (!pushConfigured) {
             return if (mqttConfigured) {

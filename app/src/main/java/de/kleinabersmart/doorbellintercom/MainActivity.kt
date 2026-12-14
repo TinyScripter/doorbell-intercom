@@ -1,5 +1,7 @@
 package de.kleinabersmart.doorbellintercom
 
+import android.app.Activity
+import android.app.Application
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
@@ -7,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import de.kleinabersmart.doorbellintercom.ui.components.VideoLayer
 import de.kleinabersmart.doorbellintercom.ui.components.inflateLivePlayerView
 import de.kleinabersmart.doorbellintercom.ui.components.toggled
@@ -15,6 +18,7 @@ import de.kleinabersmart.doorbellintercom.ui.main.MainUiState
 import de.kleinabersmart.doorbellintercom.ui.theme.DoorbellTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 /**
  * Startbildschirm: zeigt direkt das Live-Bild und bietet die Gegensprechfunktion
@@ -36,9 +40,54 @@ class MainActivity : AppCompatActivity() {
     private lateinit var intercom: IntercomControls
     private var openingSettings = false
 
+    /**
+     * Solange der Tunnel für die Rückkehr aus den Einstellungen offen bleibt: Wird die letzte
+     * andere Activity der App gestoppt (z. B. „Home“ in den Einstellungen), gibt der
+     * Hauptbildschirm den Tunnel frei – sonst bliebe er bis zum Sicherheits-Alarm offen.
+     */
+    private val leaveWatcher = object : Application.ActivityLifecycleCallbacks {
+        private val started = mutableSetOf<Activity>()
+
+        override fun onActivityStarted(activity: Activity) {
+            if (activity !== this@MainActivity) started.add(activity)
+        }
+
+        override fun onActivityStopped(activity: Activity) {
+            if (activity === this@MainActivity || !started.remove(activity) || started.isNotEmpty()) return
+            stopLeaveWatcher()
+            if (openingSettings) liveView.releaseVpn()
+        }
+
+        override fun onActivityDestroyed(activity: Activity) {
+            started.remove(activity)
+        }
+
+        fun clear() = started.clear()
+
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+        override fun onActivityResumed(activity: Activity) = Unit
+        override fun onActivityPaused(activity: Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+    }
+    private var watchingLeave = false
+
+    /** Eine Berechtigungsabfrage läuft; eine zweite gleichzeitige verwirft Android. */
+    private var permissionRequestRunning = false
+
     // Läuft das Live-Bild schon, passiert nichts; sonst startet es jetzt mit Mikrofon.
     private val permissionLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { liveView.start() }
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            permissionRequestRunning = false
+            liveView.start()
+        }
+
+    // Mit "Fertig" hat die letzte Seite des Assistenten schon nach den Berechtigungen gefragt.
+    // Nach "Überspringen" oder Zurück kam sie nie dran: dann jetzt fragen, sonst fehlen
+    // Mikrofon und Benachrichtigungen bis zum nächsten Kaltstart.
+    private val setupWizardLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode != SetupWizard.RESULT_FINISHED) requestRuntimePermissions()
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -81,19 +130,37 @@ class MainActivity : AppCompatActivity() {
 
         // Beim ersten Start führt der Einrichtungsassistent durch die Einstellungen und fragt auf
         // seiner letzten Seite selbst nach den Berechtigungen; zwei Abfragen gleichzeitig wären verwirrend.
-        if (savedInstanceState != null || !SetupWizard.startOnFirstRun(this)) {
+        // Endet er vorher, fragt setupWizardLauncher.
+        // Nur beim ersten Erzeugen: nach einem Neuerzeugen (Dunkelmodus, Sprache) wurde schon gefragt bzw.
+        // läuft der Assistent noch; eine offene Abfrage liefert ihr Ergebnis an die neue Instanz.
+        // Was dann noch fehlt, zeigt der SystemCheck-Hinweis; gefragt wird wieder beim nächsten Kaltstart.
+        if (savedInstanceState == null && !SetupWizard.startOnFirstRun(this, setupWizardLauncher::launch)) {
             requestRuntimePermissions()
         }
         // Hintergrunddienst für den MQTT-Fallback, sofern in den Einstellungen aktiv.
         DoorbellForegroundService.startOrStop(this)
         // Beim Push-Verteiler anmelden und den Endpunkt an Home Assistant melden (falls Registrierungs-URL konfiguriert).
-        PushRegistrar.start(this)
+        // onResume hat den Hinweis schon vor der Antwort geprüft; gelingt die Meldung, ggf. wieder ausblenden.
+        PushRegistrar.start(this) { result ->
+            if (result.success) lifecycleScope.launch { hideSystemCheckHintIfResolved() }
+        }
     }
 
     private fun openSettings() {
-        // Der Tunnel bleibt beim Wechsel in die Einstellungen bestehen.
+        // Der Tunnel bleibt beim Wechsel in die Einstellungen bestehen – aber nur, solange die App sichtbar ist.
         openingSettings = true
+        if (!watchingLeave) {
+            watchingLeave = true
+            application.registerActivityLifecycleCallbacks(leaveWatcher)
+        }
         startActivity(Intent(this, SettingsActivity::class.java))
+    }
+
+    private fun stopLeaveWatcher() {
+        if (!watchingLeave) return
+        watchingLeave = false
+        application.unregisterActivityLifecycleCallbacks(leaveWatcher)
+        leaveWatcher.clear()
     }
 
     override fun onResume() {
@@ -117,9 +184,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Blendet den Hinweis aus, wenn nichts mehr fehlt; zeigt ihn aber nicht erneut an. */
+    private fun hideSystemCheckHintIfResolved() {
+        if (uiState.value.showSystemCheckHint && SystemCheck.issues(this).isEmpty()) {
+            uiState.update { it.copy(showSystemCheckHint = false) }
+        }
+    }
+
     override fun onStart() {
         super.onStart()
         openingSettings = false
+        stopLeaveWatcher()
         uiState.update { it.copy(talking = false) }
         liveView.start()
     }
@@ -130,6 +205,13 @@ class MainActivity : AppCompatActivity() {
         hideDoorSlider()
         liveView.stop()
         if (!openingSettings) liveView.releaseVpn()
+    }
+
+    override fun onDestroy() {
+        stopLeaveWatcher()
+        // Das Token gehört zu dieser Instanz: ohne Freigabe bliebe es für immer in WireGuardTunnel.
+        liveView.releaseVpn()
+        super.onDestroy()
     }
 
     /** Ein zweiter Tap auf "Tür öffnen" blendet den Slider wieder aus. */
@@ -148,7 +230,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestRuntimePermissions() {
+        if (permissionRequestRunning) return
         val missing = RuntimePermissions.missing(this)
-        if (missing.isNotEmpty()) permissionLauncher.launch(missing)
+        if (missing.isEmpty()) return
+        permissionRequestRunning = true
+        permissionLauncher.launch(missing)
     }
 }

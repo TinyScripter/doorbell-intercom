@@ -2,6 +2,7 @@ package de.kleinabersmart.doorbellintercom
 
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.BufferedReader
@@ -33,6 +34,22 @@ class RtspProbeTest {
         thread(isDaemon = true) {
             runCatching {
                 server.accept().use { socket -> handle(socket, respond) }
+            }
+        }
+    }
+
+    /** Like a camera that closes the connection after each answer: one request per connection. */
+    private fun serveOnePerConnection(respond: (List<String>) -> String) {
+        thread(isDaemon = true) {
+            runCatching {
+                while (true) {
+                    server.accept().use { socket ->
+                        val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.ISO_8859_1))
+                        val lines = generateSequence { reader.readLine() }.takeWhile { it.isNotEmpty() }.toList()
+                        requests += lines
+                        socket.getOutputStream().write(respond(lines).toByteArray(Charsets.ISO_8859_1))
+                    }
+                }
             }
         }
     }
@@ -137,6 +154,65 @@ class RtspProbeTest {
         assertTrue(header, "qop=auth, nc=00000001, cnonce=\"c0ffee\"" in header)
         assertTrue(header, "response=\"${md5("$ha1:n1:00000001:c0ffee:auth:$ha2")}\"" in header)
         assertTrue(header, header.endsWith("opaque=\"op\""))
+    }
+
+    @Test
+    fun cameraClosesAfter401_reconnectsWithCredentials() {
+        serveOnePerConnection(digestCamera("main", "admin", "secret"))
+
+        val result = RtspProbe.describe("127.0.0.1", "main", "admin", "secret", port = port)
+
+        assertEquals(RtspProbe.Outcome.OK, result.outcome)
+        assertEquals(2, requests.size)
+    }
+
+    @Test
+    fun ipv6_bracketedInUriOnlyOnce() {
+        serve(digestCamera("main", "admin", "secret"))
+
+        val result = RtspProbe.describe("[::1]", "main", "admin", "secret", port = port)
+
+        // Kein IPv6 im Testsystem: dann ist nur die URI prüfbar, wenn es eine Anfrage gab.
+        if (result.outcome != RtspProbe.Outcome.UNREACHABLE) {
+            assertEquals("DESCRIBE rtsp://[::1]:$port/main RTSP/1.0", requests[0].first())
+        }
+    }
+
+    @Test
+    fun incompleteDigest_fallsBackToBasic() {
+        val header = RtspProbe.authorization(
+            listOf("Digest realm=\"Camera\"", "Basic realm=\"Camera\""),
+            username = "admin",
+            password = "secret",
+            uri = "rtsp://cam:554/main",
+        )
+        assertEquals("Basic " + Base64.getEncoder().encodeToString("admin:secret".toByteArray()), header)
+    }
+
+    @Test
+    fun digestMd5Sess_hashesNonceAndClientNonceIntoHa1() {
+        val header = RtspProbe.authorization(
+            listOf("Digest realm=\"Camera\", nonce=\"n1\", algorithm=MD5-sess, qop=\"auth\""),
+            username = "admin",
+            password = "secret",
+            uri = "rtsp://cam:554/main",
+            cnonce = "c0ffee",
+        )!!
+        val ha1 = md5("${md5("admin:Camera:secret")}:n1:c0ffee")
+        val ha2 = md5("DESCRIBE:rtsp://cam:554/main")
+        assertTrue(header, "algorithm=MD5-sess" in header)
+        assertTrue(header, "response=\"${md5("$ha1:n1:00000001:c0ffee:auth:$ha2")}\"" in header)
+    }
+
+    @Test
+    fun digestAuthIntOnly_withoutBasic_noHeader() {
+        val header = RtspProbe.authorization(
+            listOf("Digest realm=\"Camera\", nonce=\"n1\", qop=\"auth-int\""),
+            username = "admin",
+            password = "secret",
+            uri = "rtsp://cam:554/main",
+        )
+        assertNull(header)
     }
 
     @Test

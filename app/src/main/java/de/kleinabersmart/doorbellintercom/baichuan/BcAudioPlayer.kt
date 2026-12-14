@@ -1,5 +1,6 @@
 package de.kleinabersmart.doorbellintercom.baichuan
 
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
@@ -7,6 +8,7 @@ import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.SystemClock
 import android.util.Log
+import de.kleinabersmart.doorbellintercom.LiveAudioFocus
 import de.kleinabersmart.doorbellintercom.LoudnessLog
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -20,13 +22,21 @@ import java.util.concurrent.TimeUnit
  *
  * Staut sich Ton (Netz-Aussetzer, danach kommt alles auf einmal), werden die ältesten Frames
  * verworfen, damit die Verzögerung nicht dauerhaft wächst. Läuft auf einem eigenen Thread.
+ * Nach einem Fehler von Decoder oder AudioTrack wird beides mit dem nächsten Frame neu angelegt,
+ * ebenso wenn sich das Tonformat ändert (z. B. Wechsel zwischen Haupt- und Sub-Stream).
+ *
+ * Mit [context] holt er als Medium den Audio-Fokus (siehe LiveAudioFocus), ohne bleibt es wie früher.
  */
-internal class BcAudioPlayer(muted: Boolean) {
+internal class BcAudioPlayer(muted: Boolean, context: Context? = null) {
+
+    private val audioFocus = context?.let { LiveAudioFocus(it, ::applyVolume) }
 
     private val queue = LinkedBlockingQueue<ByteArray>(MAX_QUEUED_FRAMES)
     @Volatile private var running = false
     private var thread: Thread? = null
     private var codec: MediaCodec? = null
+    /** AudioSpecificConfig, mit der [codec] konfiguriert ist. */
+    private var codecConfig: ByteArray? = null
     @Volatile private var track: AudioTrack? = null
     private var trackSampleRate = 0
     private var trackChannels = 0
@@ -42,6 +52,7 @@ internal class BcAudioPlayer(muted: Boolean) {
     @Volatile var muted: Boolean = muted
         set(value) {
             field = value
+            updateAudioFocus()
             applyVolume()
         }
     @Volatile var ducked: Boolean = false
@@ -51,6 +62,11 @@ internal class BcAudioPlayer(muted: Boolean) {
         }
     /** Wird auf dem Ton-Thread übernommen (AudioTrack neu anlegen). */
     @Volatile var voiceCall: Boolean = false
+        set(value) {
+            field = value
+            updateAudioFocus()
+            applyVolume()
+        }
     private var trackVoiceCall = false
 
     /** Ungefähre Verzögerung des Tons im Handy (Warteschlange plus AudioTrack), in Millisekunden. */
@@ -58,11 +74,13 @@ internal class BcAudioPlayer(muted: Boolean) {
 
     fun start() {
         running = true
+        updateAudioFocus()
         thread = Thread(::loop, "BaichuanAudio").apply { start() }
     }
 
     fun stop() {
         running = false
+        updateAudioFocus()
         thread?.interrupt()
         thread?.join(STOP_TIMEOUT_MS)
         thread = null
@@ -70,8 +88,9 @@ internal class BcAudioPlayer(muted: Boolean) {
         if (dropped > 0) Log.d(TAG, "Ton: $dropped Frames verworfen")
     }
 
-    /** Vom Lese-Thread der Verbindung. */
+    /** Vom Lese-Thread der Verbindung; nach [stop] ohne Wirkung. */
     fun submit(media: BcMedia) {
+        if (!running) return
         when (media) {
             is BcMedia.Aac -> {
                 received++
@@ -91,18 +110,25 @@ internal class BcAudioPlayer(muted: Boolean) {
     private fun loop() {
         try {
             while (running) {
-                val frame = queue.poll(POLL_MS, TimeUnit.MILLISECONDS)
-                if (frame != null) {
-                    trimBacklog()
-                    decode(frame)
+                try {
+                    val frame = queue.poll(POLL_MS, TimeUnit.MILLISECONDS)
+                    if (frame != null) {
+                        trimBacklog()
+                        decode(frame)
+                    }
+                    drain()
+                    logStats()
+                } catch (e: InterruptedException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Decoder oder AudioTrack in einem Fehlerzustand: freigeben, mit dem nächsten Frame neu anlegen.
+                    Log.w(TAG, "Ton-Fehler, starte neu: ${e.message}")
+                    release()
+                    Thread.sleep(ERROR_PAUSE_MS)
                 }
-                drain()
-                logStats()
             }
         } catch (_: InterruptedException) {
             // stop()
-        } catch (e: Exception) {
-            Log.w(TAG, "Ton-Wiedergabe beendet: ${e.message}")
         } finally {
             release()
         }
@@ -130,13 +156,18 @@ internal class BcAudioPlayer(muted: Boolean) {
     }
 
     private fun decode(frame: ByteArray) {
-        val decoder = codec ?: configure(frame) ?: return
         // Ohne ADTS-Kopf; der Decoder kennt die Konfiguration aus csd-0.
         val header = AdtsHeader.parse(frame)
         if (header == null) {
             dropped++
             return
         }
+        val config = header.audioSpecificConfig()
+        if (codec != null && codecConfig?.contentEquals(config) == false) {
+            Log.d(TAG, "Tonformat geändert, Decoder neu")
+            releaseCodec()
+        }
+        val decoder = codec ?: configure(header)
         val index = decoder.dequeueInputBuffer(INPUT_TIMEOUT_US)
         if (index < 0) {
             dropped++
@@ -149,20 +180,21 @@ internal class BcAudioPlayer(muted: Boolean) {
         decoder.queueInputBuffer(index, 0, size, 0, 0)
     }
 
-    private fun configure(frame: ByteArray): MediaCodec? {
-        val adts = AdtsHeader.parse(frame)
-        if (adts == null) {
-            dropped++
-            return null
-        }
+    private fun configure(adts: AdtsHeader): MediaCodec {
         val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, adts.sampleRate, adts.channels).apply {
             setByteBuffer("csd-0", ByteBuffer.wrap(adts.audioSpecificConfig()))
             setInteger(MediaFormat.KEY_AAC_PROFILE, adts.objectType)
         }
         val decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-        decoder.configure(format, null, null, 0)
-        decoder.start()
+        try {
+            decoder.configure(format, null, null, 0)
+            decoder.start()
+        } catch (e: Exception) {
+            decoder.release()
+            throw e
+        }
         codec = decoder
+        codecConfig = adts.audioSpecificConfig()
         Log.d(TAG, "Ton: ${decoder.name}, AAC ${adts.sampleRate} Hz, ${adts.channels} Kanal/Kanäle")
         return decoder
     }
@@ -193,8 +225,11 @@ internal class BcAudioPlayer(muted: Boolean) {
         output.position(offset)
         output.get(pcm, 0, size)
         loudness.onSamples(ByteBuffer.wrap(pcm, 0, size).order(ByteOrder.nativeOrder()).asShortBuffer())
-        // Blockiert, bis Platz im (kleinen) AudioTrack ist; das taktet die Schleife.
-        target.write(pcm, 0, size)
+        // Blockiert, bis Platz im (kleinen) AudioTrack ist; das taktet die Schleife. Fehler (z. B.
+        // ERROR_DEAD_OBJECT nach einem Wechsel des Audio-Geräts) kommen nur als Ergebnis: als
+        // Exception an loop(), das AudioTrack und Decoder neu anlegt.
+        val written = target.write(pcm, 0, size)
+        if (written < 0) throw IllegalStateException("AudioTrack.write: $written")
     }
 
     private fun trackFor(sampleRate: Int, channels: Int): AudioTrack {
@@ -244,34 +279,53 @@ internal class BcAudioPlayer(muted: Boolean) {
         return created
     }
 
+    /** Als Medium hörbar: nur dann Audio-Fokus (als Sprachanruf verwaltet ihn das System). */
+    private fun updateAudioFocus() {
+        audioFocus?.update(running && !muted && !voiceCall)
+    }
+
     private fun applyVolume() {
-        track?.setVolume(
-            when {
-                muted -> 0f
-                ducked -> DUCKED_VOLUME
-                else -> 1f
-            }
-        )
+        val volume = when {
+            muted || audioFocus?.lost == true -> 0f
+            ducked -> DUCKED_VOLUME
+            else -> 1f
+        }
+        try {
+            track?.setVolume(volume)
+        } catch (_: IllegalStateException) {
+            // Der Ton-Thread hat den AudioTrack gerade freigegeben; ein neuer übernimmt die Lautstärke beim Anlegen.
+        }
     }
 
     private fun release() {
-        codec?.let {
-            try {
-                it.stop()
-            } catch (_: Exception) {
-                // release räumt trotzdem auf.
-            }
-            it.release()
-        }
-        codec = null
+        releaseCodec()
         track?.let {
             track = null
             it.release()
         }
     }
 
+    private fun releaseCodec() {
+        codec?.let {
+            try {
+                it.stop()
+            } catch (_: Exception) {
+                // release räumt trotzdem auf.
+            }
+            try {
+                it.release()
+            } catch (_: Exception) {
+                // Nichts mehr zu retten.
+            }
+        }
+        codec = null
+        codecConfig = null
+    }
+
     private companion object {
         const val TAG = "BcAudioPlayer"
+        /** Nach einem Fehler kurz warten, damit ein dauerhaft kaputter Decoder das Log nicht flutet. */
+        const val ERROR_PAUSE_MS = 500L
         /** 1024 Samples bei 16 kHz. */
         const val FRAME_MS = 64L
         const val TRACK_BUFFER_MS = 100L

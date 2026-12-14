@@ -1,5 +1,6 @@
 package de.kleinabersmart.doorbellintercom
 
+import android.os.Bundle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.lifecycleScope
@@ -24,7 +25,36 @@ class CameraSettingsActivity : SettingsSectionActivity() {
 
     private val uiState = mutableStateOf(CameraSettingsUiState())
 
+    /** Vom Verbindungstest gelesene UID samt Host, für den sie gilt (siehe [saveFieldsIntoConfig]). */
+    private var testedUid: Pair<String, String>? = null
+
     override val titleRes = R.string.section_camera
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Nach dem Neuerzeugen (Dunkelmodus, Sprache) die Testergebnisse wieder zeigen; ein laufender
+        // Test endet mit der alten Instanz und lässt sich neu starten.
+        if (savedInstanceState == null) return
+        val host = savedInstanceState.getString(STATE_TESTED_HOST)
+        val uid = savedInstanceState.getString(STATE_TESTED_UID)
+        if (host != null && uid != null) testedUid = host to uid
+        val ok = savedInstanceState.getBooleanArray(STATE_TEST_OK) ?: return
+        val messages = savedInstanceState.getStringArrayList(STATE_TEST_MESSAGES) ?: return
+        showTestResults(ok.zip(messages) { o, m -> ConnectionTestResult(o, m) })
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        testedUid?.let { (host, uid) ->
+            outState.putString(STATE_TESTED_HOST, host)
+            outState.putString(STATE_TESTED_UID, uid)
+        }
+        val results = uiState.value.connectionTest.results
+        if (results.isNotEmpty()) {
+            outState.putBooleanArray(STATE_TEST_OK, results.map { it.ok }.toBooleanArray())
+            outState.putStringArrayList(STATE_TEST_MESSAGES, ArrayList(results.map { it.message }))
+        }
+    }
 
     override fun createContent(): @Composable () -> Unit {
         uiState.value = loadFromConfig()
@@ -62,8 +92,19 @@ class CameraSettingsActivity : SettingsSectionActivity() {
 
     override fun saveFieldsIntoConfig() {
         val state = uiState.value
-        config.cameraHost = state.host.trim()
-        config.cameraBcPort = SettingsValidation.parsePort(state.bcPort, default = DEFAULT_BC_PORT, current = config.cameraBcPort)
+        // Ungültig (Fehler unter dem Feld): wie bei den Ports bleibt der gespeicherte Host.
+        val host = SettingsValidation.parseHost(state.host, current = config.cameraHost)
+        val learnedUid = testedUid?.takeIf { it.first == host }?.second
+        if (learnedUid != null) {
+            config.cameraUid = learnedUid
+        } else if (config.cameraHost.isNotEmpty() && host.isNotEmpty() && host != config.cameraHost) {
+            // Andere Kamera (oder Adresse): die UID der alten führte P2P weiter zu ihr, und
+            // BcConnectionPool lernt nur nach, solange keine gespeichert ist. Ein geleerter Host
+            // heißt dagegen „nur noch P2P“ – ohne Host ließe sich die UID nicht neu lernen.
+            config.cameraUid = ""
+        }
+        config.cameraHost = host
+        config.cameraBcPort = SettingsValidation.parsePort(state.bcPort, default = AppConfig.DEFAULT_CAMERA_BC_PORT, current = config.cameraBcPort)
         config.cameraUsername = state.user.trim()
         config.cameraPassword = state.password
         config.cameraRtspPath = state.rtspPath.trim().trimStart('/')
@@ -78,7 +119,7 @@ class CameraSettingsActivity : SettingsSectionActivity() {
     private fun testConnection() {
         val state = uiState.value
         if (state.connectionTest.running) return
-        val host = state.host.trim()
+        val host = SettingsValidation.normalizeHost(state.host)
         val inputError = when {
             host.isEmpty() -> R.string.test_host_missing
             SettingsValidation.hostError(host) != null || SettingsValidation.portError(state.bcPort) != null ->
@@ -89,10 +130,10 @@ class CameraSettingsActivity : SettingsSectionActivity() {
             showTestResults(listOf(ConnectionTestResult(false, getString(inputError))))
             return
         }
-        val input = CameraConnectionTest.Input(
+        val input = CameraConnectionTest.Input.fromFields(
             host = host,
-            port = SettingsValidation.parsePort(state.bcPort, default = DEFAULT_BC_PORT, current = DEFAULT_BC_PORT),
-            username = state.user.trim(),
+            port = state.bcPort,
+            username = state.user,
             password = state.password,
             rtspPath = state.rtspPath,
             baichuanVideo = state.baichuanVideo,
@@ -100,8 +141,10 @@ class CameraSettingsActivity : SettingsSectionActivity() {
         uiState.value = state.copy(connectionTest = ConnectionTestUiState(running = true))
         val appContext = applicationContext
         lifecycleScope.launch {
-            val steps = withContext(Dispatchers.IO) { CameraConnectionTest.run(appContext, input) }
-            showTestResults(steps.map { ConnectionTestResult(it.ok, it.message) })
+            val report = withContext(Dispatchers.IO) { CameraConnectionTest.run(appContext, input) }
+            // Gespeichert wird die UID mit dem Host beim Verlassen der Seite (saveFieldsIntoConfig).
+            report.uid?.let { testedUid = host to it }
+            showTestResults(report.steps.map { ConnectionTestResult(it.ok, it.message) })
         }
     }
 
@@ -109,7 +152,27 @@ class CameraSettingsActivity : SettingsSectionActivity() {
         uiState.value = uiState.value.copy(connectionTest = ConnectionTestUiState(running = false, results = results))
     }
 
+    // Ungültige Eingaben speichert saveFieldsIntoConfig nicht; ohne diese Sicherung zeigte die Seite
+    // nach dem Neuerzeugen (Drehen, Dunkelmodus) den gespeicherten Wert und die Eingabe wäre weg.
+    override fun saveFieldTexts(outState: Bundle) {
+        outState.putString(STATE_FIELD_HOST, uiState.value.host)
+        outState.putString(STATE_FIELD_BC_PORT, uiState.value.bcPort)
+    }
+
+    override fun restoreFieldTexts(savedState: Bundle) {
+        val state = uiState.value
+        uiState.value = state.copy(
+            host = savedState.getString(STATE_FIELD_HOST) ?: state.host,
+            bcPort = savedState.getString(STATE_FIELD_BC_PORT) ?: state.bcPort,
+        )
+    }
+
     private companion object {
-        const val DEFAULT_BC_PORT = 9000
+        const val STATE_FIELD_HOST = "field_camera_host"
+        const val STATE_FIELD_BC_PORT = "field_camera_bc_port"
+        const val STATE_TESTED_HOST = "tested_host"
+        const val STATE_TESTED_UID = "tested_uid"
+        const val STATE_TEST_OK = "test_ok"
+        const val STATE_TEST_MESSAGES = "test_messages"
     }
 }

@@ -33,6 +33,9 @@ class TcpBcTransport(private val host: String, private val port: Int = BaichuanC
         socket.connect(InetSocketAddress(host, port), timeoutMs)
         // Kleine Pakete (Talk-Audio, Acks) sofort senden statt zu sammeln.
         socket.tcpNoDelay = true
+        // Der Lese-Thread wartet ohne Timeout; so merkt das System eine still abgerissene
+        // Verbindung wenigstens irgendwann (siehe auch BcConnection.closeIfSilentSince).
+        socket.keepAlive = true
     }
 
     override val input: InputStream get() = socket.getInputStream()

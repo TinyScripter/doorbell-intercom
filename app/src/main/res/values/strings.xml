@@ -113,11 +113,9 @@
     <string name="btn_register_device">Register now</string>
     <string name="btn_unregister_device">Unregister</string>
     <string name="status_register_url_missing">Please enter the registration URL first</string>
-    <string name="status_register_device_blank">Please enter a device name</string>
     <string name="status_device_registered">Registered with Home Assistant (HTTP %1$d) – pushes encrypted</string>
     <string name="status_device_registered_unencrypted">Registered with Home Assistant (HTTP %1$d) – pushes NOT encrypted (AppDaemon needs the \"cryptography\" package)</string>
     <string name="status_device_register_failed">Registration failed: %1$s</string>
-    <string name="status_device_unregistered">Device unregistered from Home Assistant – it will register again on the next app start as long as a registration URL is set</string>
     <string name="status_device_unregister_failed">Unregistering failed: %1$s</string>
     <string name="error_http_code">HTTP %1$d</string>
 
@@ -130,6 +128,9 @@
     <string name="not_reachable_title">Doorbell rang – you are not on the home network</string>
     <string name="channel_missed">Missed rings</string>
     <string name="missed_title">Missed ring at %1$s</string>
+    <string name="channel_ongoing_call">Ongoing call</string>
+    <string name="ongoing_call_title">Talking to the front door</string>
+    <string name="ongoing_call_text">Tap to return to the call</string>
     <string name="status_vpn_permission_granted">VPN control allowed</string>
     <string name="status_vpn_permission_denied">VPN control not allowed – is WireGuard installed?</string>
     <string name="status_vpn_connecting">Connecting VPN …</string>
@@ -276,4 +277,15 @@
     <string name="setup_done_title">All set</string>
     <string name="setup_almost_done_title">Almost done</string>
     <string name="setup_done_text">You can change every setting later under Settings. This assistant is also available there at any time.</string>
+    <!-- Ring log: encrypted push whose ring ID (timestamp) is too old, e.g. a replayed message. -->
+    <string name="ring_log_stale">ignored (too old: %1$d s, ID %2$s)</string>
+    <!-- Settings review fixes: unregister stays in effect, QR scanner without camera permission, empty Baichuan snapshot. -->
+    <string name="status_device_unregistered_stays">Device unregistered from Home Assistant – it stays unregistered until you register it again or change the registration URL or device name</string>
+    <string name="status_qr_camera_permission">Scanning needs access to the camera – allow it in the app settings</string>
+    <string name="test_snapshot_empty">empty picture</string>
+    <string name="status_video_decoder_failed">The live picture cannot be decoded on this device (video format not supported?)</string>
+    <!-- Call review fixes: ring that arrives after "answered elsewhere". -->
+    <string name="ring_log_answered_before_ring">ignored (already answered on another device, ID %1$s)</string>
+    <!-- Settings review fixes: import with port numbers out of range. -->
+    <string name="status_settings_imported_invalid_ports">Settings imported – invalid port numbers (allowed: 1–65535) were not taken over; the previous value or the default is kept</string>
 </resources>
